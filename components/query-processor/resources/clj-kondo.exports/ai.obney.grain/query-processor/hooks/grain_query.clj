@@ -18,13 +18,14 @@
                                      :message (str query-name " " path " " message)))))))))
 
 (defn defquery [{:keys [node] :as ctx}]
-  (let [[_ ns-node name-node & args] (:children node)]
+  (let [[macro-node ns-node name-node & args] (:children node)]
     (when (and (api/keyword-node? ns-node) (api/token-node? name-node))
       (check-event-type-filters! ctx)
       (let [var-name (symbol (str (name (api/sexpr ns-node)) "-" (name (api/sexpr name-node))))
             opts (when (and (first args) (api/map-node? (first args))) (first args))
             declaration (if opts (rest args) args)
-            defn-node (api/list-node (list* (api/token-node 'defn)
-                                            (api/token-node var-name) declaration))]
+            defn-node (api/list-node (list* (with-meta (api/token-node 'defn) (meta macro-node))
+                                            (with-meta (api/token-node var-name) (meta name-node))
+                                            declaration))]
         {:node (if opts (api/list-node [(api/token-node 'do) opts defn-node]) defn-node)
          :defined-by 'ai.obney.grain.query-processor.interface/defquery}))))
