@@ -53,8 +53,10 @@ For multi-instance deployments, add the [control plane](docs/distributed-coordin
 
 ### Specifications and agent workflow
 
-Grain projects keep two complementary specifications: [Allium](https://github.com/juxt/allium)
-for observable behaviour and Grain [Event Models](docs/event-model.md) for CQRS
+If you are changing Grain itself, follow the [repository agent instructions](AGENTS.md).
+
+Applications built with Grain use [Allium](https://github.com/juxt/allium) for
+observable behaviour and Grain [Event Models](docs/event-model.md) for CQRS
 service topology. Install Allium separately, then install this repository's
 `grain` plugin or its portable skills:
 
@@ -110,7 +112,7 @@ The `grain-control-plane` package provides coordinator election, tenant lease ma
 
 > Full documentation: [docs/datastar.md](docs/datastar.md) | UI DSL: [docs/datastar-ui.md](docs/datastar-ui.md)
 
-Grain integrates with [Datastar](https://data-star.dev/) for reactive server-rendered UIs. Queries return hiccup that streams to the browser over SSE — the server re-renders when domain events fire and Datastar patches the DOM. In multi-node deployments, the event tailer can feed each node's local pub/sub from the shared event store so live updates reach the node holding the SSE connection.
+Grain renders Hiccup as HTML and streams it over SSE to [Datastar](https://data-star.dev/) pages. An event-driven query inherits its read models’ event types. Use `:datastar/event-type-filters` when some of those types should rerun the query only for the entity being viewed. In multi-node deployments, the event tailer delivers shared-store events to the node holding the stream. [Event subscription filters](docs/datastar.md#event-subscription-filters)
 
 ## Code Agent Tools
 

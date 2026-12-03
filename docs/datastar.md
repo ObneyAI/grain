@@ -90,15 +90,29 @@ one topic/channel pair while leaving the channel open for other subscriptions.
 On one node, the event store can publish directly to the local `:event-pubsub`.
 Across nodes, also supply `:event-tailer`. The tailer tracks interest by tenant
 and event type, reads matching events from the shared store and republishes
-locally. A stream can stay on any node. It deduplicates stored events by
-`[:grain/tenant-id :event/id]`. Manual messages without an event ID bypass deduplication.
+locally. A stream can stay on any node. Each stream remembers recently
+accepted stored events by `[:grain/tenant-id :event/id]`. If a stream rejects
+an event, a later delivery of that same ID can match after the query inputs
+change. Manual messages without an event ID bypass deduplication.
 
 ## Event Subscription Filters
 
-An event-driven view listens to the event types declared by its
+An event-driven query inherits the union of the event types declared by its
 `:grain/read-models`. For a composed query, `(rmp/query-models definition)`
-returns the subscription map. Use exclusions and tag filters to narrow what
-wakes the view:
+returns the model map. Choose a filter according to which events it should affect.
+
+| Query option | When to use it |
+| --- | --- |
+| `:datastar/exclude-events` | An entire type can be skipped. The stream drops that topic from its subscriptions. |
+| `:datastar/event-tags` | Every candidate event must meet a shared tag condition, such as belonging to the selected organization. |
+| `:datastar/event-type-filters` | Only named types need extra conditions. Other subscribed types retain their inherited behaviour. |
+
+An event that passes the filters can trigger the usual debounced rerun of the
+whole query. A rejected event skips query execution. These options govern
+stream refreshes. To limit which events a keyed model folds, use a
+[read-model event scope](../components/read-model-processor-v2/README.md#event-scopes).
+
+### Filter every subscribed type by tag
 
 ```clojure
 {:grain/read-models {:app/items 1 :app/users 1}
@@ -120,17 +134,15 @@ existing stream.
 | Vector of nonempty maps | Any matching group, once per event. |
 | `[]` | No events. |
 
-Supply the stream's tenant in `:tenant-id` or `[:auth-claims :tenant-id]` to match only that tenant's events. Exclusions remove a type from all
-subscriptions on the view. Excluding every type leaves the stream available
-for signals and refresh-key changes. Read models still fold excluded events,
-so later renders can show their effects. To restrict which events a keyed
-model folds, use an [event scope](../components/read-model-processor-v2/README.md#event-scopes).
+Supply the stream's tenant in `:tenant-id` or `[:auth-claims :tenant-id]` to
+match only that tenant's events. Excluding every type from an event-driven
+stream leaves it available for signal updates and refresh-key changes.
 
 ### Refine selected event types
 
 A library catalog shows the books on one shelf alongside a shared list of
-shelves. Use `:datastar/event-type-filters` to narrow book updates to the
-shelf the reader is viewing.
+shelves. The following query metadata assumes the shelf ID comes from the
+`:shelf` query input and each book update carries a `[:shelf id]` event tag.
 
 ```clojure
 {:grain/read-models {:library/shelf-contents 1 :library/shelf-list 1}
@@ -142,11 +154,14 @@ shelf the reader is viewing.
            (contains? (:affected-shelves event) (get-in ctx [:query :shelf])))}]}
 ```
 
-Editing a book refreshes the page for its tagged shelf. A move event carries
-both shelf IDs in `:affected-shelves`, so it refreshes the source and destination
-pages. The shelf list also subscribes to `:shelf/renamed`. That event has no
-per-type filter, so it refreshes every subscribed page in the tenant that
-passes the global tag filter.
+For a reader viewing shelf A, the following events pass the tenant and global tag checks.
+
+| Event | Rerun the query? |
+| --- | --- |
+| `:book/updated` tagged with shelf A | Yes. The update tag matches the current shelf. |
+| `:book/updated` tagged only with shelf B | No. The page skips the update. |
+| `:book/moved` | Yes if its `:affected-shelves` set contains A as the source or destination. |
+| `:shelf/renamed` for shelf B | Yes. The shelf-list model subscribes to renames, and the shared list displays B. No branch is needed. |
 
 Each branch requires a nonempty set of `:types` and a tag condition, a
 predicate, or both. Branch tags use the same syntax as `:datastar/event-tags`.
@@ -156,15 +171,16 @@ predicates cheap and free of side effects because they run during event
 delivery, before debounce. A predicate exception is logged and fails that
 branch. Another branch for the same type can still match.
 
-Branches for one type are alternatives. A match wakes the stream once.
-Per-type filters only narrow existing subscriptions and apply after tenant and global
-tag checks. Exclusions still remove whole topics. Signal updates change the
-query values used on subsequent events. Read-model event scopes continue to
-control which events a model folds.
+Multiple branches naming the same type are alternatives. Satisfying either
+branch admits the event once. A branch can only narrow an existing
+subscription. Each open tab uses its own latest query inputs.
 
 Omit the option to inherit every subscribed type. Empty filter vectors and
-unconditional branches are errors. `defquery` checks literal declarations
-during macro expansion. Stream construction validates computed filters.
+unconditional branches are errors. For example, remove a branch containing
+only `:types` to inherit those types, or add `:tags` or `:when` to narrow
+them. `defquery` checks literal declarations during macro expansion, and the
+exported clj-kondo hook reports the query name and config path. Stream
+construction validates computed filters.
 A per-query route override can clear the declared filters with
 `{:datastar/event-type-filters nil}`.
 
@@ -206,7 +222,7 @@ more keep-alive traffic. Set it globally in route defaults or on an individual q
 | `:datastar/debounce-ms` | Debounce before re-render after event | `50` |
 | `:datastar/heartbeat-delay` | Seconds between SSE keep-alives. Accepts a route default or a per-query override. | `10` |
 | `:datastar/event-tags` | Groups of tags that wake the stream. See [event subscription filters](#event-subscription-filters). | — |
-| `:datastar/event-type-filters` | Per-type refinements using tags and/or a predicate over the full event. | — |
+| `:datastar/event-type-filters` | Apply tags, a predicate, or both to selected subscribed types. See the [shelf example](#refine-selected-event-types). | Inherit subscribed types. |
 | `:datastar/exclude-events` | Event types to ignore as refresh triggers. | `#{}` |
 | `:datastar/shim-opts` | Per-query override for shim page options | — |
 | `:datastar/interceptors` | Additional Pedestal interceptors for this query | `[]` |

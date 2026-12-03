@@ -1,5 +1,9 @@
 # Changelog
 
+## December 2026
+
+- Datastar queries can use `:datastar/event-type-filters` to skip query reruns for irrelevant events of selected types. Each branch can match tags, run a predicate over the current stream context and full event, or require both. Other subscribed types continue to trigger refreshes. [Examples and matching rules](datastar.md#refine-selected-event-types)
+
 ## November 2026
 
 - [Keyed read models](../components/read-model-processor-v2/README.md) fold events into per-instance state. Applications can look up an instance by ID, page through an index, search by text, join models and restrict reads to an event scope. Both ordinary and keyed models accept an exclusive `:start-after` replay boundary.
