@@ -7,7 +7,7 @@ For example:
 ```clojure
 obneyai/grain-core-v2
 {:git/url "https://github.com/ObneyAI/grain.git"
- :git/sha "15b0d3ef878c0e7aabbb929dcbc133401ce29ebf"
+ :git/sha "92079e491012b88ce6b04bf77b2e5d65bf393c5e"
  :deps/root "projects/grain-core-v2"}
 ```
 

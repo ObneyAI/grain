@@ -25,8 +25,8 @@
     (when var-name
       {:node (api/list-node
                (list*
-                 (api/token-node 'defn)
-                 (api/token-node var-name)
+                 (with-meta (api/token-node 'defn) (meta (first (:children node))))
+                 (with-meta (api/token-node var-name) (meta fn-name-node))
                  (concat
                    (when ?docstring [?docstring])
                    [args-node]
@@ -36,9 +36,6 @@
 
 (defn defcommand [ctx]
   (def-handler-macro ctx 'ai.obney.grain.command-processor-v2.interface/defcommand))
-
-(defn defquery [ctx]
-  (def-handler-macro ctx 'ai.obney.grain.query-processor.interface/defquery))
 
 (defn defreadmodel [ctx]
   (def-handler-macro ctx 'ai.obney.grain.read-model-processor-v2.interface/defreadmodel))

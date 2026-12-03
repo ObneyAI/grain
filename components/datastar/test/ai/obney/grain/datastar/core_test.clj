@@ -35,6 +35,7 @@
    :test/filterable-counters [:map [:filter {:optional true} :string]]
    :test/subscription-page [:map]
    :test/subscription-empty [:map]
+   :test/subscription-filtered [:map]
    :test/typed-query [:map
                       [:entity-id :uuid]
                       [:page :int]
@@ -2203,22 +2204,26 @@
 ;; resolve-event-tags Unit Tests           ;;
 ;; ====================================== ;;
 
+(defn- tag-filter [tags context]
+  (let [matches? (#'ds/compile-event-matcher :test/tags tags nil)]
+    #(or (nil? matches?) (matches? context %))))
+
 (deftest resolve-event-tags-test
   (let [context {:query {:counter-id "abc-123" :org-id "org-456"}
                  :auth-claims {:tenant-id "tenant-789"}}]
 
     (testing "bare keyword resolves from [:query k]"
-      (let [pred (#'ds/resolve-event-tags {:counter :counter-id} context)]
+      (let [pred (tag-filter {:counter :counter-id} context)]
         (is (true? (pred {:event/tags #{[:counter "abc-123"]}})))
         (is (false? (pred {:event/tags #{[:counter "other"]}})))))
 
     (testing "vector path resolves via get-in"
-      (let [pred (#'ds/resolve-event-tags {:tenant [:auth-claims :tenant-id]} context)]
+      (let [pred (tag-filter {:tenant [:auth-claims :tenant-id]} context)]
         (is (true? (pred {:event/tags #{[:tenant "tenant-789"]}})))
         (is (false? (pred {:event/tags #{[:tenant "wrong"]}})))))
 
     (testing "multiple tags require ALL to match (subset)"
-      (let [pred (#'ds/resolve-event-tags {:counter :counter-id :org :org-id} context)]
+      (let [pred (tag-filter {:counter :counter-id :org :org-id} context)]
         (is (true? (pred {:event/tags #{[:counter "abc-123"] [:org "org-456"]}})))
         (is (true? (pred {:event/tags #{[:counter "abc-123"] [:org "org-456"] [:extra "x"]}})))
         (is (false? (pred {:event/tags #{[:counter "abc-123"]}})))
@@ -2227,7 +2232,7 @@
 (deftest event-tag-alternatives-and-validation-test
   (let [context {:query {:org "o" :owner "a" :assignee "b" :false-value false}
                  :auth-claims {:org "o"}}
-        pred (#'ds/resolve-event-tags [{:org [:auth-claims :org] :user :owner}
+        pred (tag-filter [{:org [:auth-claims :org] :user :owner}
                                       {:org :org :user :assignee}] context)]
     (doseq [user ["a" "b"]]
       (is (true? (pred {:event/tags #{[:org "o"] [:user user]}}))))
@@ -2235,12 +2240,12 @@
     (is (false? (pred {:event/tags #{[:user "a"]}})))
     (is (false? (pred {:event/tags #{[:org "other"] [:user "b"]}})))
     (is (false? (pred {})))
-    (is (true? ((#'ds/resolve-event-tags {:flag :false-value} context)
+    (is (true? ((tag-filter {:flag :false-value} context)
                 {:event/tags #{[:flag false]}})))
     (doseq [selector [nil {}]]
-      (is (true? ((#'ds/resolve-event-tags selector context) {}))))
-    (is (false? ((#'ds/resolve-event-tags [] context) {})))
-    (is (false? ((#'ds/resolve-event-tags {:user :missing} context)
+      (is (true? ((tag-filter selector context) {}))))
+    (is (false? ((tag-filter [] context) {})))
+    (is (false? ((tag-filter {:user :missing} context)
                  {:event/tags #{[:user nil]}}))))
   (doseq [selector [[{}] [nil] [{:user :id} {}] {:user nil} {:user []}
                     {:user "id"} {"user" :id} '({:user :id})]]
@@ -2258,7 +2263,8 @@
                   (assoc {:datastar/path "/invalid-subscription" :authorized? (constantly true)} k invalid)
                   {}))))
   (let [ctx (atom {:query {:owner "a"}})
-        pred (#'ds/resolve-event-filter :tenant [{:user :missing} {:user :owner}] ctx)]
+        pred (#'ds/resolve-event-filter :tenant
+                 (#'ds/compile-event-matcher :test/tags [{:user :missing} {:user :owner}] nil) ctx)]
     (is (true? (pred {:grain/tenant-id :tenant :event/tags #{[:user "a"]}})))
     (is (false? (pred {:grain/tenant-id :other :event/tags #{[:user "a"]}})))
     (swap! ctx assoc :query {:owner "b"})
@@ -3394,6 +3400,19 @@
                          :datastar/exclude-events #{:test/subscription-ignored}
                          :datastar/event-tags [{:org :org :user :owner}
                                                {:org :org :user :assignee}])
+                  :test/subscription-filtered
+                  (assoc (entry "subscription-filtered")
+                         :grain/read-models {:test/shelves 1}
+                         :datastar/exclude-events #{:book/viewed}
+                         :datastar/event-tags {:org :org}
+                         :datastar/event-type-filters
+                         [{:types #{:book/updated :unsubscribed} :tags {:shelf :shelf}
+                           :when (fn [_ event] (:title? event))}
+                          {:types #{:book/updated :book/viewed}
+                           :when (fn [_ event] (:sidebar? event))}
+                          {:types #{:book/moved}
+                           :when (fn [ctx event]
+                                   (contains? (:affected-shelves event) (get-in ctx [:query :shelf])))}])
                   :test/subscription-empty
                   (assoc (entry "subscription-empty")
                          :datastar/fps 20
@@ -3402,7 +3421,9 @@
         routes (with-redefs [rmp/read-model-registry*
                              (atom {:test/subscription-a
                                     {:events #{:test/subscription-change :test/subscription-ignored}}
-                                    :test/subscription-b {:events #{:test/subscription-ignored}}})]
+                                    :test/subscription-b {:events #{:test/subscription-ignored}}
+                                    :test/shelves {:events #{:book/updated :book/moved
+                                                              :book/viewed :shelf/renamed}}})]
                  (ds/routes context))
         server (ws/start {:http/routes routes :http/port 0 :http/join? false})]
     (try
@@ -3504,3 +3525,141 @@
               (is (eventually? #(not (contains? @@#'ds/active-stream-contexts session-key)) 8000))
               (is (empty? @(:subscriber-counts tailer)))
               (finally (close!)))))))))
+
+(deftest event-type-filters-runtime-validation-and-overrides
+  (let [entry {:datastar/path "/scope" :authorized? (constantly true)}
+        query-name :test/scope
+        routes (fn [opts overrides]
+                 (ds/routes {:query-registry {query-name (merge entry opts)}} overrides))]
+    (doseq [[filters code] [[[] :datastar/empty-event-type-filters]
+                          [[{:types #{:saved} :tags {}}] :datastar/unconditional-filter-branch]
+                          [[{:types #{:saved} :when 'unresolved}] :datastar/invalid-filter-predicate]
+                          [[{:types #{} :tags {:shelf :id}}] :datastar/invalid-event-types]
+                          [[{:types #{:saved} :tags [{:x []}]}] :datastar/invalid-filter-tags]
+                          [nil :datastar/invalid-event-type-filters]]]
+      (doseq [build [#(ds/stream-view {} query-name {:event-type-filters filters})
+                     #(routes {:datastar/event-type-filters filters} {})]]
+        (let [error (try (build) nil (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+          (is (= [code query-name] ((juxt :code :query/name) error))))))
+    (let [declared-filters [{:types #{:saved} :tags {:shelf :id}}]
+          calls (atom [])]
+      (with-redefs [ds/stream-view (fn [_ _ opts] (swap! calls conj opts)
+                                     {:name ::capture :enter identity})]
+        (routes {:datastar/event-type-filters declared-filters} {})
+        (routes {:datastar/event-type-filters declared-filters} {query-name {:datastar/event-type-filters nil}})
+        (is (= [declared-filters declared-filters] (map :event-type-filters (take 2 @calls))))
+        (is (every? #(not (contains? % :event-type-filters)) (drop 2 @calls)))))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (routes {} {query-name {:datastar/event-type-filters []}})))))
+
+(deftest event-type-filters-predicate-and-filter-order
+  (let [seen (atom [])
+        ctx (atom {:query {:shelf "a"} :auth-claims {:org "o"}})
+        pred (fn [context event]
+               (swap! seen conj [context event])
+               (:title-changed? event))
+        matcher (#'ds/compile-event-matcher :test/scope {:org [:auth-claims :org]}
+                  [{:types #{:save :edit} :tags [{:shelf :shelf} {:delegate :shelf}] :when pred}
+                   {:types #{:save} :when (fn [_ e] (:sidebar? e))}
+                   {:types #{:hidden} :tags []}
+                   {:types #{:error} :when (fn [_ _] (throw (ex-info "broken predicate" {})))}
+                   {:types #{:error} :when (fn [_ e] (:fallback? e))}])
+        accept? (#'ds/resolve-event-filter :tenant matcher ctx)
+        event {:event/type :save :grain/tenant-id :tenant
+               :event/tags #{[:org "o"] [:shelf "a"]} :title-changed? true}]
+    (doseq [e [(assoc event :grain/tenant-id :other)
+               (assoc event :event/tags #{[:shelf "a"]})
+               (assoc event :event/tags #{[:org "o"] [:shelf "b"]})]]
+      (is (false? (accept? e))))
+    (is (empty? @seen))
+    (is (true? (accept? event)))
+    (is (= [[@ctx event]] @seen))
+    (is (false? (accept? (assoc event :title-changed? false))))
+    (is (true? (accept? (assoc event :event/type :edit :event/tags #{[:org "o"] [:delegate "a"]}))))
+    (swap! ctx assoc :query {:shelf "b"})
+    (is (false? (accept? event)))
+    (is (true? (accept? (assoc event :sidebar? true))))
+    (is (true? (accept? (assoc event :event/type :rename))))
+    (is (false? (accept? (assoc event :event/type :hidden))))
+    (is (false? (accept? (assoc event :event/type :error))))
+    (is (true? (accept? (assoc event :event/type :error :fallback? true))))))
+
+(deftest e2e-per-type-filters-refine-each-live-stream
+  (with-subscription-server
+    (fn [{:keys [tenant-id ps tailer calls base-url]}]
+      (let [url (str base-url "/subscription-filtered/__stream")
+            nonce-a (str (random-uuid))
+            open! (fn [nonce shelf]
+                    (subscription-sse-client (str url "?org=o&dsNonce=" nonce "&shelf=" shelf)))
+            a (open! nonce-a "a")
+            b (open! (random-uuid) "b")
+            book-update-on-c {:event/id (random-uuid) :title? true}
+            publish! (fn [type tags payload]
+                       (pubsub/pub ps {:message (merge {:event/type type :grain/tenant-id tenant-id
+                                                       :event/tags (conj tags [:org "o"])} payload)}))
+            patched? (fn [tab] (some? (take-event (:frames tab) 2000)))
+            quiet? (fn [tab] (nil? (take-event (:frames tab) 150)))
+            query-count #(get @calls "subscription-filtered")]
+        (try
+          (is (patched? a))
+          (is (patched? b))
+          (is (= 2 (query-count)))
+          (is (= {:book/updated 2 :book/moved 2 :shelf/renamed 2}
+                 (get @(:subscriber-counts tailer) tenant-id)))
+          (doseq [type [:unsubscribed :book/viewed]]
+            (is (zero? (pubsub-topic-subscriber-count ps type)))
+            (publish! type #{[:shelf "a"]} {:title? true :sidebar? true}))
+          (publish! :book/updated #{[:shelf "a"]} {:title? false})
+          (is (quiet? a))
+          (is (quiet? b))
+          (is (= 2 (query-count)))
+          (publish! :book/updated #{[:shelf "b"]} {:title? true})
+          (is (patched? b))
+          (is (quiet? a))
+          (is (= 3 (query-count)))
+          (doseq [[type payload] [[:shelf/renamed {}]
+                                  [:book/moved {:affected-shelves #{"a" "b"}}]
+                                  [:book/updated {:sidebar? true :title? true}]]]
+            (publish! type #{[:shelf "a"]} payload)
+            (is (patched? a))
+            (is (patched? b)))
+          (is (= 9 (query-count)) "Overlapping branches trigger one query per stream")
+          ;; RelevantEventArrives: a filtered-out stored event is still eligible
+          ;; for redelivery if this view later changes its inputs.
+          (publish! :book/updated #{[:shelf "c"]} book-update-on-c)
+          (is (quiet? a))
+          (is (quiet? b))
+          (is (= 9 (query-count)))
+          (is (= 200 (.statusCode (subscription-signal-update! (:client a) url
+                                    {:dsNonce nonce-a :org "o" :shelf "c"}))))
+          (is (patched? a))
+          (publish! :book/updated #{[:shelf "a"]} {:title? true})
+          (is (quiet? a))
+          (publish! :book/updated #{[:shelf "c"]} book-update-on-c)
+          (is (patched? a))
+          (publish! :book/updated #{[:shelf "c"]} book-update-on-c)
+          (is (quiet? a))
+          (is (quiet? b))
+          (is (= 11 (query-count)))
+          (finally ((:close! a)) ((:close! b))))))))
+
+(deftest manual-event-type-filters-refines-only-existing-topics
+  (let [started (atom [])
+        opts {:event-type-filters [{:types #{:save :excluded :unknown} :tags {:shelf :id}}]
+              :event-types #{:save :rename :excluded} :exclude-events #{:excluded} :fps 10}
+        enter! (fn [context opts]
+                 ((:enter (ds/stream-view context :test/manual opts)) {}))]
+    (with-redefs-fn
+      {#'ds/update-or-start-stream-events
+       (fn [_ _ _ types _ _ matches? _]
+         (let [ctx {:query {:id "a"}}]
+           (swap! started conj [types
+                                (matches? ctx {:event/type :save :event/tags #{[:shelf "b"]}})
+                                (matches? ctx {:event/type :rename})])))
+       #'ds/stream-view-enter
+       (fn [_ _ interval & _] (swap! started conj [:fallback interval]))}
+      #(do
+         (enter! {:event-pubsub ::ps} opts)
+         (enter! {:event-pubsub ::ps} (assoc opts :event-types #{}))
+         (enter! {} opts)))
+    (is (= [[#{:save :rename} false true] [:fallback 100] [:fallback 100]] @started))))

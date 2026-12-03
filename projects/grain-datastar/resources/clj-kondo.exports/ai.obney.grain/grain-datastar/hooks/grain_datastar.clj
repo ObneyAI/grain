@@ -13,15 +13,14 @@
 (defn with-signals
   [{:keys [node]}]
   (let [[_ bindings-node & body] (:children node)
-        bindings (api/sexpr bindings-node)
-        signal-bindings (if (vector? bindings)
-                          (mapcat (fn [[sym _opts]]
-                                    [(vary-meta (api/token-node sym)
+        signal-bindings (if (api/vector-node? bindings-node)
+                          (mapcat (fn [[sym-node _opts]]
+                                    [(vary-meta sym-node
                                                 assoc
                                                 :clj-kondo/ignore
                                                 [:unused-binding])
                                      (api/token-node 'nil)])
-                                  (partition 2 bindings))
+                                  (partition 2 (:children bindings-node)))
                           [])]
     {:node (api/list-node
             (list*

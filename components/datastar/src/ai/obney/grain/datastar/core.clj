@@ -65,6 +65,7 @@
             [clojure.string :as string]
             [io.pedestal.http.sse :as sse]
             [ai.obney.grain.query-processor.interface :as qp]
+            [ai.obney.grain.query-processor.interface.event-type-filters :as filters]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.pubsub.interface :as pubsub]
             [ai.obney.grain.event-tailer.interface :as event-tailer]
@@ -530,20 +531,10 @@
 
 (defn- event-tag-branches
   [event-tags]
-  (let [valid-map? (fn [branch]
-                     (and (map? branch)
-                          (every? (fn [[tag path]]
-                                    (and (keyword? tag)
-                                         (or (keyword? path)
-                                             (and (vector? path) (seq path)))))
-                                  branch)))]
-    (when-not (or (nil? event-tags)
-                  (valid-map? event-tags)
-                  (and (vector? event-tags)
-                       (every? #(and (valid-map? %) (seq %)) event-tags)))
-      (throw (ex-info "Event tags require a map or a vector of nonempty tag maps"
-                      {:type ::invalid-event-tags :event-tags event-tags})))
-    (if (vector? event-tags) event-tags [(or event-tags {})])))
+  (when-not (filters/valid-tags? event-tags)
+    (throw (ex-info "Event tags require a map or a vector of nonempty tag maps"
+                    {:type ::invalid-event-tags :event-tags event-tags})))
+  (if (vector? event-tags) event-tags [(or event-tags {})]))
 
 (defn- event-tags-match?
   [branches query-context event]
@@ -558,16 +549,30 @@
                    branch))
          branches)))
 
-(defn- resolve-event-tags
-  "Maps require all tags; vectors match any map. Bare keywords resolve from
-   [:query k], vectors are full get-in paths. Missing values never match."
-  [event-tags query-context]
-  (let [branches (event-tag-branches event-tags)]
-    #(event-tags-match? branches
-                        (if (instance? clojure.lang.IDeref query-context)
-                          @query-context
-                          query-context)
-                        %)))
+(defn- compile-filter-branch [query-name {:keys [tags] predicate :when}]
+  (let [tag-groups (event-tag-branches tags)]
+    (fn [ctx event]
+      (and (event-tags-match? tag-groups ctx event)
+           (or (nil? predicate)
+               (try
+                 (predicate ctx event)
+                 (catch Exception e
+                   (u/log ::event-filter-predicate-error
+                          :query-name query-name :event-type (:event/type event) :exception e)
+                   false)))))))
+
+(defn- compile-event-matcher [query-name event-tags event-type-filters]
+  (let [global-tags (event-tag-branches event-tags)
+        by-type (reduce (fn [index branch]
+                          (let [matches? (compile-filter-branch query-name branch)]
+                            (reduce #(update %1 %2 (fnil conj []) matches?) index (:types branch))))
+                        {} event-type-filters)]
+    (when (or (some? event-tags) (seq by-type))
+      (fn [ctx event]
+        (and (event-tags-match? global-tags ctx event)
+             (if-let [branches (get by-type (:event/type event))]
+               (boolean (some #(% ctx event) branches))
+               true))))))
 
 (defn- resolve-tenant-id
   [query-context]
@@ -575,12 +580,11 @@
       (get-in query-context [:auth-claims :tenant-id])))
 
 (defn- resolve-event-filter
-  [tenant-id event-tags query-context]
-  (let [tags-match? (resolve-event-tags event-tags query-context)]
-    (when (or tenant-id (some? event-tags))
-      (fn [event]
-        (and (or (nil? tenant-id) (= tenant-id (:grain/tenant-id event)))
-             (tags-match? event))))))
+  [tenant-id matches? context-atom]
+  (when (or tenant-id matches?)
+    (fn [event]
+      (and (or (nil? tenant-id) (= tenant-id (:grain/tenant-id event)))
+           (or (nil? matches?) (matches? @context-atom event))))))
 
 (defn- validate-exclude-events!
   [exclude-events]
@@ -650,7 +654,7 @@
   "Event-driven loop for stream-view. Subscribes to event types, re-renders on events.
    Sub-chan is created BEFORE initial render to avoid missing events.
    Query context is stored in an atom so @post can update signals mid-stream."
-  [event-ch sse-ctx context query-name event-pubsub event-types debounce-ms additional-context event-tags]
+  [event-ch sse-ctx context query-name event-pubsub event-types debounce-ms additional-context matches?]
   (let [request (:request sse-ctx)
         raw-query (extract-query-from-request request query-name)
         nonce (request-param raw-query ds-nonce-param)
@@ -667,7 +671,7 @@
         session-key [user-id query-name nonce]
         tenant-id (resolve-tenant-id initial-context)
         event-tailer (:event-tailer initial-context)
-        event-filter-fn (resolve-event-filter tenant-id event-tags context-atom)
+        event-filter-fn (resolve-event-filter tenant-id matches? context-atom)
         sub-chan (subscribe-to-events event-pubsub event-types event-filter-fn)
         stopped? #(some async-protocols/closed? [disconnect-ch signal-ch sub-chan event-ch])]
     (try
@@ -753,12 +757,12 @@
 
 (defn- stream-view-enter-events
   "Enter fn for stream-view interceptor (event-driven mode)."
-  [context query-name event-pubsub event-types debounce-ms heartbeat-delay event-tags pedestal-context]
+  [context query-name event-pubsub event-types debounce-ms heartbeat-delay matches? pedestal-context]
   (let [additional-context (:grain/additional-context pedestal-context)]
     (start-view-stream
       (fn [event-ch sse-ctx]
         (stream-view-loop-events event-ch sse-ctx context query-name
-                                 event-pubsub event-types debounce-ms additional-context event-tags))
+                                 event-pubsub event-types debounce-ms additional-context matches?))
       pedestal-context
       heartbeat-delay)))
 
@@ -779,7 +783,7 @@
 
    Reuse is never attempted for a marked request, so a silently-dead persistent
    stream can never swallow its own reconnect."
-  [context query-name event-pubsub event-types debounce-ms heartbeat-delay event-tags pedestal-context]
+  [context query-name event-pubsub event-types debounce-ms heartbeat-delay matches? pedestal-context]
   (let [additional-context (:grain/additional-context pedestal-context)
         request (:request pedestal-context)
         raw-query (extract-query-from-request request query-name)
@@ -828,7 +832,7 @@
               (async/close! disconnect-ch))
             (async/close! (:signal-ch stale))))
         (stream-view-enter-events context query-name event-pubsub event-types
-                                  debounce-ms heartbeat-delay event-tags pedestal-context)))))
+                                  debounce-ms heartbeat-delay matches? pedestal-context)))))
 
 (defn stream-view
   "Interceptor factory. Streams :datastar/hiccup via SSE.
@@ -842,10 +846,12 @@
    - Polling: when :fps is positive, polls at the given FPS.
    - One-shot: when :fps is 0 or nil, renders once and closes."
   [context query-name opts]
-  (let [{:keys [fps heartbeat-delay event-types exclude-events debounce-ms event-tags]
+  (let [{:keys [fps heartbeat-delay event-types exclude-events debounce-ms event-tags event-type-filters]
          :or {fps 0 heartbeat-delay 10 debounce-ms 50}} opts
         _ (validate-exclude-events! exclude-events)
-        _ (event-tag-branches event-tags)
+        _ (when (contains? opts :event-type-filters)
+            (filters/validate! event-type-filters false query-name {}))
+        matches? (compile-event-matcher query-name event-tags event-type-filters)
         event-driven? (seq event-types)
         event-types (set/difference (set event-types) (or exclude-events #{}))
         event-pubsub (:event-pubsub context)]
@@ -854,7 +860,7 @@
       {:name (keyword "ai.obney.grain.datastar.core" (str "stream-" (name query-name)))
        :enter (fn [pedestal-context]
                 (update-or-start-stream-events context query-name event-pubsub event-types
-                                                debounce-ms heartbeat-delay event-tags pedestal-context))}
+                                                debounce-ms heartbeat-delay matches? pedestal-context))}
       ;; Polling / one-shot mode (unchanged)
       (let [interval-ms (when (and fps (pos? fps))
                           (long (/ 1000.0 fps)))]
@@ -1126,6 +1132,8 @@
                         (seq event-types) (assoc :event-types event-types
                                                  :debounce-ms debounce-ms)
                         (some? event-tags) (assoc :event-tags event-tags)
+                        (contains? entry :datastar/event-type-filters)
+                        (assoc :event-type-filters (:datastar/event-type-filters entry))
                         (some? (:datastar/exclude-events entry))
                         (assoc :exclude-events (:datastar/exclude-events entry))
                         heartbeat-delay (assoc :heartbeat-delay heartbeat-delay))]
@@ -1164,7 +1172,11 @@
            (comp
             (filter (fn [[_ entry]] (:datastar/path entry)))
             (mapcat (fn [[qname entry]]
-                      (let [merged (merge entry (get overrides qname))]
+                      (let [override (get overrides qname)
+                            merged (cond-> (merge entry override)
+                                     (and (contains? override :datastar/event-type-filters)
+                                          (nil? (:datastar/event-type-filters override)))
+                                     (dissoc :datastar/event-type-filters))]
                         (query->route-pair context qname merged defaults))))
             (remove nil?))
            registry))))

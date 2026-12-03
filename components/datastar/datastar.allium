@@ -58,14 +58,15 @@ external entity Query {
     -- Types suppressed as automatic refresh triggers for this query, including
     -- types shared by several of its read models. Projection inputs are unchanged.
     excluded_event_types: Set<EventType>
+    -- Empty when the query inherits all its subscribed types without refinement.
+    event_type_filters: List<EventTypeFilter>
     -- Whether this query is exposed as a live page (the app gave it a path).
     has_page: Boolean
 }
 
--- A domain event in a tenant's stream. The boundary observes these — as they
--- are published — to decide when a live view must re-render. Governed by the
--- event store / pubsub.
-external entity DomainEvent {
+-- One observation of a domain event from the event feed. Direct publication
+-- and tailer redelivery can produce distinct observations with the same event_id.
+external entity ObservedEvent {
     tenant: TenantId
     event_type: EventType
     -- Stable identity for stored events. Absent for legacy / manual messages,
@@ -81,6 +82,12 @@ external entity DomainEvent {
 -- agree on; the boundary only compares it for subscription and tag matching.
 value EventType {
     name: String
+}
+
+value EventTypeFilter {
+    types: Set<EventType>
+    tag_condition: Any?
+    predicate: Any?
 }
 
 -- An opaque tenant identity. The boundary never inspects it; it only compares
@@ -160,9 +167,11 @@ contract EventFeed {
     subscribe: (view: LiveView) -> Any
     unsubscribe: (view: LiveView) -> Any
     -- Deliver an observed domain event to a view that has subscribed to it.
-    deliver: (view: LiveView, event: DomainEvent) -> Any
+    deliver: (view: LiveView, event: ObservedEvent) -> Any
     -- Match the query's tag scope using the view's current inputs.
-    matches_scope: (view: LiveView, event: DomainEvent) -> Boolean
+    matches_scope: (view: LiveView, event: ObservedEvent) -> Boolean
+    -- Evaluate one branch against this view's current inputs and the full event.
+    matches_filter: (branch: EventTypeFilter, view: LiveView, event: ObservedEvent) -> Boolean
 
     @invariant TenantFilteredDelivery
         -- A view is only re-rendered by events of its subscribed types that
@@ -187,6 +196,17 @@ contract EventFeed {
         -- list matches nothing. Empty groups inside an alternatives list and
         -- malformed declarations are rejected. Input changes update matching
         -- without changing the view's tenant or opening another connection.
+
+    @invariant EventTypeFilters
+        -- A query may refine selected subscribed types. Each refinement names
+        -- a nonempty set of types and requires tags, an event predicate, or
+        -- both. The view checks global tenant and tag filters first. For a
+        -- refined type, one branch must match, checking its tags before its
+        -- predicate over the same current context and the full domain event.
+        -- A predicate exception fails that branch; another branch may still match.
+        -- Other subscribed types retain their inherited behaviour. Refinements
+        -- never add topics, undo exclusions or change projection inputs.
+        -- Empty per-type filter vectors and unconditional branches are declaration errors.
 
     @invariant SymmetricSubscription
         -- Every subscription a live view opens is released when the view
@@ -382,20 +402,23 @@ rule ViewOpens {
         -- distinct outcomes rather than a precondition of one another.
 }
 
--- A domain event appearing in a tenant's stream re-renders every open,
--- event-driven view of that tenant whose query subscribes to the event's type.
--- Only the event's own tenant's views are reached; a view that has already
--- seen this stored event (same event_id) is not re-rendered again for it.
+-- Evaluate each observation against each open view's current inputs.
+-- Only an accepted delivery contributes to that view's de-duplication history.
 rule RelevantEventArrives {
-    when: event: DomainEvent.created
+    when: event: ObservedEvent.created
     for view in LiveViews where status = open and mode = event_driven:
         requires: view.tenant = event.tenant
         requires: event.event_type in view.query.triggering_event_types
         requires: event.event_type not in view.query.excluded_event_types
         requires: matches_scope(view, event)
+        requires:
+            not view.query.event_type_filters.any(b => event.event_type in b.types)
+            or view.query.event_type_filters.any(b => event.event_type in b.types and matches_filter(b, view, event))
         -- De-duplication: a stored event (one bearing an event_id) already
         -- delivered to this view is dropped. Events without an event_id
-        -- (legacy / manual messages) carry no de-dupe key and always re-render.
+        -- (legacy / manual messages) bypass only this de-duplication check.
+        -- A rejected delivery leaves the event eligible for a later delivery
+        -- after the view's inputs change.
         requires: event.event_id = null or not already_delivered(view, event.event_id)
         ensures: ViewRendered(view: view)
 

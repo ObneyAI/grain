@@ -8,6 +8,9 @@ allium check components
 allium analyse components
 ```
 
+The [macro navigation contract](../.clj-kondo/macro-navigation.allium) covers
+editor source locations across the exported Grain macro hooks.
+
 ## Domain (2)
 
 | Component | Coverage |

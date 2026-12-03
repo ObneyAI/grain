@@ -43,7 +43,7 @@ Add to your `deps.edn`:
 ```clojure
 obneyai/grain-core-v2
 {:git/url "https://github.com/ObneyAI/grain.git"
- :git/sha "15b0d3ef878c0e7aabbb929dcbc133401ce29ebf"
+ :git/sha "92079e491012b88ce6b04bf77b2e5d65bf393c5e"
  :deps/root "projects/grain-core-v2"}
 ```
 
@@ -110,7 +110,7 @@ The `grain-control-plane` package provides coordinator election, tenant lease ma
 
 > Full documentation: [docs/datastar.md](docs/datastar.md) | UI DSL: [docs/datastar-ui.md](docs/datastar-ui.md)
 
-Grain integrates with [Datastar](https://data-star.dev/) for reactive server-rendered UIs. Queries return hiccup that streams to the browser over SSE — the server re-renders when domain events fire and Datastar patches the DOM. In multi-node deployments, the event tailer can feed each node's local pub/sub from the shared event store so live updates reach the node holding the SSE connection.
+Grain renders Hiccup as HTML and streams it over SSE to [Datastar](https://data-star.dev/) pages. An event-driven query inherits its read models’ event types. Use `:datastar/event-type-filters` when some of those types should rerun the query only for the entity being viewed. In multi-node deployments, the event tailer delivers shared-store events to the node holding the stream. [Event subscription filters](docs/datastar.md#event-subscription-filters)
 
 ## Code Agent Tools
 

@@ -1,0 +1,14 @@
+-- allium: 3
+-- Editor navigation for Grain's exported macro hooks.
+
+contract MacroNavigation {
+    @invariant HandlerDefinition
+        -- A namespaced handler's generated var points to the written handler
+        -- name. Symbols in its body retain their own reference locations.
+        -- The definition identifies the Grain macro that declared the handler.
+
+    @invariant SignalBinding
+        -- Each signal local points to its binding symbol. A reference in the
+        -- body resolves to that binding, including when several signals share
+        -- the same binding vector.
+}

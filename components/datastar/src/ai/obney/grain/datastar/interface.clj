@@ -28,6 +28,12 @@
      :exclude-events — event types to subtract from :event-types (default #{})
                        Excluding all keeps the live stream available for signals.
      :debounce-ms    — ms to wait before re-rendering after an event (default 50)
+     :event-type-filters — optional nonempty vector of branches for selected subscribed types.
+                       Each branch names a nonempty :types set and supplies :tags, a
+                       :when predicate (fn [context event] ...), or both. Tags are
+                       checked first. All supplied conditions in one branch must pass.
+                       Any matching branch admits the event once. Unlisted subscribed
+                       types still pass the per-type check.
      :event-tags     — {:tag-key :query-key-or-context-path} requires all tags;
                        a vector of nonempty maps matches any map. nil/{} are
                        unfiltered; [] matches nothing. Missing values never match.
@@ -156,14 +162,18 @@
   "Scan the query registry for entries with `:datastar/path` metadata and generate
    Pedestal routes. Each query produces three routes:
 
-   Event-driven queries may declare :datastar/refresh-key, a cheap context -> value
-   function such as the current business date. The stream samples it on its
-   30-second liveness check and re-runs the authorized query only when it changes.
-   This does not create events or invalidate read-model state.
-
      1. GET  `/path`           — Shim page (HTML shell that boots Datastar)
      2. GET  `/path/__stream` — SSE connection (reuses existing session if nonce matches)
      3. POST `/path/__stream` — Signal updates on existing SSE (Datastar's `@post`)
+
+   Event-driven queries inherit event types from :grain/read-models. Use
+   :datastar/exclude-events to remove topics, :datastar/event-tags to filter all
+   remaining types, and :datastar/event-type-filters to narrow selected types
+   with :tags or :when. See stream-view for the branch syntax.
+
+   A :datastar/refresh-key function can trigger a rerun independently of domain
+   events. The stream samples it on wakeup, including after 30 seconds idle,
+   and reruns the authorized query when the value changes.
 
    Optional `overrides` map merges additional metadata per query-name, e.g.:
      {::my-query {:datastar/fps 2 :datastar/interceptors [auth-interceptor]}}

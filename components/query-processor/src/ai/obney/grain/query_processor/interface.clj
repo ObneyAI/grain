@@ -1,5 +1,6 @@
 (ns ai.obney.grain.query-processor.interface
-  (:require [ai.obney.grain.query-processor.core :as core]))
+  (:require [ai.obney.grain.query-processor.core :as core]
+            [ai.obney.grain.query-processor.interface.event-type-filters :as filters]))
 
 ;; Global query registry atom
 (def query-registry* (atom {}))
@@ -80,6 +81,9 @@
                       :definition/value
                       {:description docstring
                        :options (select-keys opts #{:grain.event-model/reads})}})]
+    (when (contains? opts :datastar/event-type-filters)
+      (filters/validate! (:datastar/event-type-filters opts) true query-name
+                       (assoc (select-keys (meta &form) [:line :column]) :file *file*)))
     `(do
        (defn ~var-name
          ~@(when docstring [docstring])
