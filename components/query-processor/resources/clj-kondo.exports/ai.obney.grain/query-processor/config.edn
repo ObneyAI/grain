@@ -1,0 +1,10 @@
+{:config-paths ["shared"]
+ :hooks {:analyze-call {ai.obney.grain.query-processor.interface/defquery hooks.grain-query/defquery}}
+ :linters {:clojure-lsp/unused-public-var
+           {:exclude-when-defined-by #{ai.obney.grain.query-processor.interface/defquery}}
+           :datastar/invalid-event-type-filters {:level :error}
+           :datastar/empty-event-type-filters {:level :error}
+           :datastar/unconditional-filter-branch {:level :error}
+           :datastar/invalid-event-types {:level :error}
+           :datastar/invalid-filter-tags {:level :error}
+           :datastar/invalid-filter-predicate {:level :error}}}

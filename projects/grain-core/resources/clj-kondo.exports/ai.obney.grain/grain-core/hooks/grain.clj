@@ -46,9 +46,6 @@
 (defn defcommand [ctx]
   (def-handler-macro ctx 'ai.obney.grain.command-processor.interface/defcommand))
 
-(defn defquery [ctx]
-  (def-handler-macro ctx 'ai.obney.grain.query-processor.interface/defquery))
-
 (defn defreadmodel [ctx]
   (def-handler-macro ctx 'ai.obney.grain.read-model-processor.interface/defreadmodel))
 

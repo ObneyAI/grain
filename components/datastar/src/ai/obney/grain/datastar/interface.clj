@@ -28,6 +28,9 @@
      :exclude-events — event types to subtract from :event-types (default #{})
                        Excluding all keeps the live stream available for signals.
      :debounce-ms    — ms to wait before re-rendering after an event (default 50)
+     :event-type-filters — optional nonempty vector of per-type refinements. Each branch has
+                       :types and :tags or :when (fn [context event] ...), or both.
+                       Any branch for a type can pass. Other subscribed types are inherited.
      :event-tags     — {:tag-key :query-key-or-context-path} requires all tags;
                        a vector of nonempty maps matches any map. nil/{} are
                        unfiltered; [] matches nothing. Missing values never match.

@@ -126,8 +126,50 @@ for signals and refresh-key changes. Read models still fold excluded events,
 so later renders can show their effects. To restrict which events a keyed
 model folds, use an [event scope](../components/read-model-processor-v2/README.md#event-scopes).
 
-For a manually wired `stream-view`, use `:event-types`, `:exclude-events` and
-`:event-tags`.
+### Refine selected event types
+
+A library catalog shows the books on one shelf alongside a shared list of
+shelves. Use `:datastar/event-type-filters` to narrow book updates to the
+shelf the reader is viewing.
+
+```clojure
+{:grain/read-models {:library/shelf-contents 1 :library/shelf-list 1}
+ :datastar/event-type-filters
+ [{:types #{:book/updated}
+   :tags {:shelf :shelf}}
+  {:types #{:book/moved}
+   :when (fn [ctx event]
+           (contains? (:affected-shelves event) (get-in ctx [:query :shelf])))}]}
+```
+
+Editing a book refreshes the page for its tagged shelf. A move event carries
+both shelf IDs in `:affected-shelves`, so it refreshes the source and destination
+pages. The shelf list also subscribes to `:shelf/renamed`. That event has no
+per-type filter, so it refreshes every subscribed page in the tenant that
+passes the global tag filter.
+
+Each branch requires a nonempty set of `:types` and a tag condition, a
+predicate, or both. Branch tags use the same syntax as `:datastar/event-tags`.
+Tags are checked first. If present, the predicate receives the same current
+stream context and the entire published event. A truthy return passes. Keep
+predicates cheap and free of side effects because they run during event
+delivery, before debounce. A predicate exception is logged and fails that
+branch. Another branch for the same type can still match.
+
+Branches for one type are alternatives. A match wakes the stream once.
+Per-type filters only narrow existing subscriptions and apply after tenant and global
+tag checks. Exclusions still remove whole topics. Signal updates change the
+query values used on subsequent events. Read-model event scopes continue to
+control which events a model folds.
+
+Omit the option to inherit every subscribed type. Empty filter vectors and
+unconditional branches are errors. `defquery` checks literal declarations
+during macro expansion. Stream construction validates computed filters.
+A per-query route override can clear the declared filters with
+`{:datastar/event-type-filters nil}`.
+
+For a manually wired `stream-view`, use `:event-types`, `:exclude-events`,
+`:event-tags` and `:event-type-filters`.
 
 ### Refresh when a value changes without an event
 
@@ -164,6 +206,7 @@ more keep-alive traffic. Set it globally in route defaults or on an individual q
 | `:datastar/debounce-ms` | Debounce before re-render after event | `50` |
 | `:datastar/heartbeat-delay` | Seconds between SSE keep-alives. Accepts a route default or a per-query override. | `10` |
 | `:datastar/event-tags` | Groups of tags that wake the stream. See [event subscription filters](#event-subscription-filters). | — |
+| `:datastar/event-type-filters` | Per-type refinements using tags and/or a predicate over the full event. | — |
 | `:datastar/exclude-events` | Event types to ignore as refresh triggers. | `#{}` |
 | `:datastar/shim-opts` | Per-query override for shim page options | — |
 | `:datastar/interceptors` | Additional Pedestal interceptors for this query | `[]` |

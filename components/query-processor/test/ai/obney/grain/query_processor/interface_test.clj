@@ -408,3 +408,48 @@
                     (capture-metrics #(qp/process-query (make-context query registry))))]
     (is (= 1 (count (filter #{"QueryAnomaly"} names))))
     (is (= 1 (count (filter #{"QueryHandlerException"} names))))))
+
+(defn- filter-declaration-error [filters]
+  (let [form (with-meta
+               (list 'ai.obney.grain.query-processor.interface/defquery
+                     :school 'student {:datastar/event-type-filters filters} '[ctx] {})
+               {:line 87 :column 4})]
+    (try
+      (when (= form (macroexpand-1 form))
+        (throw (ex-info "defquery did not expand" {})))
+      (catch clojure.lang.Compiler$CompilerException e
+        (ex-data (ex-cause e))))))
+
+(deftest event-type-filters-declaration-diagnostics
+  (doseq [[filters code path]
+          [[[] :datastar/empty-event-type-filters []]
+           [nil :datastar/invalid-event-type-filters []]
+           [{} :datastar/invalid-event-type-filters []]
+           [[1] :datastar/invalid-event-type-filters [0]]
+           [[{:types #{:x}}] :datastar/unconditional-filter-branch [0]]
+           [[{:types #{:x} :tags {}}] :datastar/unconditional-filter-branch [0]]
+           [[{:types #{} :tags []}] :datastar/invalid-event-types [0 :types]]
+           [[{:tags {:student :id}}] :datastar/invalid-event-types [0 :types]]
+           [[{:types [:x] :tags []}] :datastar/invalid-event-types [0 :types]]
+           [[{:types #{"x"} :tags []}] :datastar/invalid-event-types [0 :types]]
+           [[{:types #{:x} :when false}] :datastar/invalid-filter-predicate [0 :when]]
+           [[{:types #{:x} :when :key}] :datastar/invalid-filter-predicate [0 :when]]
+           [[{:types #{:x} :tags [{}]}] :datastar/invalid-filter-tags [0 :tags]]
+           [[{:types #{:x} :tag {:x :x}}] :datastar/invalid-event-type-filters [0]]]]
+    (is (= {:code code :query/name :school/student :severity :error
+            :path (into [:datastar/event-type-filters] path) :line 87 :column 4}
+           (select-keys (filter-declaration-error filters)
+                        [:code :query/name :severity :path :line :column]))
+        (pr-str filters)))
+  (let [error (filter-declaration-error [{:types #{:x :y} :when 'test-predicate}
+                                        {:types #{:y :z}}])]
+    (is (= [:datastar/event-type-filters 0] (:related-path error)))
+    (is (= #{:y} (:event-types error)))
+    (is (re-find #"Branch 2.*branch 1" (:message error))))
+  (testing "expansion defers computed values and never evaluates a predicate or builder"
+    (doseq [filters ['filters '(throw (Exception.)) '[branch]
+                   '[{:types kinds :when predicate}]
+                   '[{:types #{:x} :tags {:student path}}]
+                   '[{:types #{:x} :tags []}]
+                   '[{:types #{:x} :tags {} :when (fn [ctx event] (throw (Exception.)))}]]]
+      (is (nil? (filter-declaration-error filters))))))
