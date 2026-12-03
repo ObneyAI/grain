@@ -53,10 +53,8 @@ For multi-instance deployments, add the [control plane](docs/distributed-coordin
 
 ### Specifications and agent workflow
 
-If you are changing Grain itself, follow the [repository agent instructions](AGENTS.md).
-
-Applications built with Grain use [Allium](https://github.com/juxt/allium) for
-observable behaviour and Grain [Event Models](docs/event-model.md) for CQRS
+Grain projects keep two complementary specifications: [Allium](https://github.com/juxt/allium)
+for observable behaviour and Grain [Event Models](docs/event-model.md) for CQRS
 service topology. Install Allium separately, then install this repository's
 `grain` plugin or its portable skills:
 
