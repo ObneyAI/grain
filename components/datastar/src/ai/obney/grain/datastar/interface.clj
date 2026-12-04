@@ -162,9 +162,13 @@
   "Scan the query registry for entries with `:datastar/path` metadata and generate
    Pedestal routes. Each query produces three routes:
 
-     1. GET  `/path`           — Shim page (HTML shell that boots Datastar)
+     1. GET  `/path`           — Page document that boots Datastar
      2. GET  `/path/__stream` — SSE connection (reuses existing session if nonce matches)
      3. POST `/path/__stream` — Signal updates on existing SSE (Datastar's `@post`)
+
+   (routes context {} {:datastar/initial-render :html}) includes authorized
+   query content in every generated page GET. The default :shell defers the
+   first query until the stream opens. This setting applies to the whole route table.
 
    Event-driven queries inherit event types from :grain/read-models. Use
    :datastar/exclude-events to remove topics, :datastar/event-tags to filter all
@@ -181,7 +185,8 @@
    Optional `defaults` map applies to all generated routes:
      {:datastar/shim-opts {:head (fn [] hiccup)    ;; default <head> content
                            :html-attrs {:lang \"en\"} ;; default <html> attributes
-                           :datastar-url \"...\"}}    ;; override Datastar CDN URL
+                           :datastar-url \"...\"}     ;; override Datastar CDN URL
+      :datastar/initial-render :html                 ;; render query in the first response
       :datastar/action-path \"/actions\"              ;; command endpoint for __grainAction
       :datastar/heartbeat-delay 1                    ;; SSE heartbeat seconds (default 10)
       :datastar/auth-redirect {:unauthenticated \"/sign-in\"  ;; 302 when no claims
