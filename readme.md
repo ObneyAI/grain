@@ -110,6 +110,8 @@ The `grain-control-plane` package provides coordinator election, tenant lease ma
 
 > Full documentation: [docs/datastar.md](docs/datastar.md) | UI DSL: [docs/datastar-ui.md](docs/datastar-ui.md)
 
+To serve readable HTML on the first request, set `:datastar/initial-render :html` once in the shared `ds/routes` defaults. The stream reads current state when it connects and delivers subsequent updates. [First render in the page response](docs/datastar.md#first-render-in-the-page-response)
+
 Grain renders Hiccup as HTML and streams it over SSE to [Datastar](https://data-star.dev/) pages. An event-driven query inherits its read models’ event types. Use `:datastar/event-type-filters` when some of those types should rerun the query only for the entity being viewed. In multi-node deployments, the event tailer delivers shared-store events to the node holding the stream. [Event subscription filters](docs/datastar.md#event-subscription-filters)
 
 ## Code Agent Tools

@@ -228,6 +228,8 @@ contract EventFeed {
 --   * one_shot otherwise — render once and close.
 enum StreamMode { event_driven | polling | one_shot }
 
+enum InitialRender { shell | html }
+
 -- The lifecycle of a live view's connection to the browser.
 enum ViewStatus { open | closed }
 
@@ -311,6 +313,9 @@ entity LiveView {
 ------------------------------------------------------------
 
 config {
+    -- Shared policy for every page generated together.
+    initial_render: InitialRender = shell
+
     -- Default re-render rate for polling mode. Zero selects one-shot: render
     -- once and close. Event-driven views ignore this.
     frames_per_second: Integer = 0
@@ -578,6 +583,16 @@ surface LiveViewBoundary {
     contracts:
         demands ViewRenderer
         demands EventFeed
+
+    @guarantee FirstRenderInPage
+        -- Every generated page uses config.initial_render, regardless of query
+        -- metadata or named overrides. The built-in policy is shell, which
+        -- opens the page without running the query. With the html policy
+        -- its rendered view is readable in the document before client code runs.
+        -- An unsupported shared policy is rejected when routes are built.
+        -- Both reads use the same authorization, tenant, and decoded request
+        -- inputs. A denied or failed read exposes no query content. Opening the
+        -- live view reads current state, including edits since the page request.
 
     @guarantee RendersOnChangeOnly
         -- An open view is re-rendered on relevant change (a subscribed domain

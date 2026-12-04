@@ -31,6 +31,7 @@
   {:test/counters [:map]
    :test/auto-counters [:map]
    :test/event-counters [:map]
+   :test/glossary [:map [:page :int] [:term :string]]
    :test/tagged-counters [:map]
    :test/filterable-counters [:map [:filter {:optional true} :string]]
    :test/subscription-page [:map]
@@ -133,6 +134,15 @@
       (for [c counters]
         [:div {:id (str (:id c))}
          (:name c) ": " (:value c)])]}))
+
+(defquery :test glossary
+  {:authorized? (fn [ctx] (= :editor (get-in ctx [:auth-claims :role])))
+   :grain/read-models {:test/event-counters-rm 1}
+   :datastar/path "/glossary/:term"}
+  [context]
+  (let [{:keys [term page]} (:query context)]
+    {:datastar/hiccup [:article#app [:h1 term] [:p (get @(:test-state context) :definition)]
+                       [:small (str "Next page " (inc page))]]}))
 
 ;; ------------------------------------------ ;;
 ;; Event-Tagged Test Read Model & Query        ;;
@@ -1535,6 +1545,92 @@
         (is (= 1 (count events)))
         (is (= "datastar-patch-elements" (:name (first events))))
         (is (str/includes? (:data (first events)) "elements"))))))
+
+(deftest initial-render-route-policy-test
+  (let [entry {:authorized? (constantly true)
+               :handler-fn (fn [_] {:datastar/hiccup [:main#app "Page content"]})}
+        context {:query-registry
+                 {:test/counters (assoc entry :datastar/path "/inherit")
+                  :test/auto-counters (assoc entry :datastar/path "/declared" :datastar/initial-render :shell)
+                  :test/event-counters (assoc entry :datastar/path "/overridden" :datastar/initial-render :html)}}
+        overrides {:test/counters {:datastar/initial-render :html}
+                   :test/event-counters {:datastar/initial-render :shell}}
+        rendered-pages (fn [defaults]
+                         (into #{} (for [[path method chain] (ds/routes context overrides defaults)
+                                         :when (and (= :get method) (not (str/ends-with? path "/__stream")))
+                                         :let [body (get-in ((:enter (peek chain)) {}) [:response :body])]
+                                         :when (str/includes? body "<main id=\"app\">Page content</main>")]
+                                     path)))]
+    (is (empty? (rendered-pages {})))
+    (is (empty? (rendered-pages {:datastar/initial-render :shell})))
+    (is (= #{"/inherit" "/declared" "/overridden"}
+           (rendered-pages {:datastar/initial-render :html})))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #":datastar/initial-render"
+                          (ds/routes {:query-registry {}} {} {:datastar/initial-render :htlm})))))
+
+(deftest initial-page-query-admission-test
+  (let [reads (atom [])
+        entry {:datastar/path "/page"
+               :authorized? #(= :reader (:tenant-id %))
+               :handler-fn (fn [ctx]
+                             (swap! reads conj (:tenant-id ctx))
+                             {:datastar/hiccup [:main#app "Current tenant's page"]})}
+        render (fn [defaults opts tenant-id]
+                 (let [context {:tenant-id :system :query-registry {:test/counters (merge entry opts)}}
+                       page (first (filter #(= "/page" (first %)) (ds/routes context {} defaults)))
+                       handler (last (nth page 2))]
+                   (get-in ((:enter handler) {:grain/additional-context {:tenant-id tenant-id}})
+                           [:response :body])))
+        opt-in {:datastar/initial-render :html}
+        empty-target "<div id=\"app\"></div>"]
+    (testing "the default shell and denied page requests do not execute the query"
+      (is (str/includes? (render {} {} :reader) empty-target))
+      (is (str/includes? (render opt-in {} :other) empty-target))
+      (is (str/includes? (render opt-in {:authorized? nil} :reader) empty-target))
+      (is (empty? @reads)))
+    (testing "the page uses the tenant from this request"
+      (is (str/includes? (render opt-in {} :reader) "<main id=\"app\">"))
+      (is (= [:reader] @reads)))
+    (testing "an anomaly cannot contribute markup, and the page can still connect"
+      (let [body (render opt-in {:handler-fn (constantly {::anom/category ::anom/fault
+                                                          :datastar/hiccup [:main#app "partial result"]})} :reader)]
+        (is (str/includes? body empty-target))
+        (is (not (str/includes? body "partial result")))
+        (is (str/includes? body "data-init="))))))
+
+(deftest e2e-html-first-render-test
+  (let [state (atom {:definition "A <seed>"})
+        context {:test-state state :event-pubsub *event-pubsub*
+                 :query-registry (select-keys @qp/query-registry* [:test/glossary])}
+        routes (ds/routes context {:test/glossary {:datastar/interceptors [(inject-auth-from-header-interceptor)]}}
+                          {:datastar/initial-render :html})
+        server (ws/start {:http/routes routes :http/port 0 :http/join? false})
+        port (get-server-port server)
+        client (HttpClient/newHttpClient)
+        get-response (fn [path role handler]
+                       (let [request (-> (HttpRequest/newBuilder)
+                                         (.uri (URI/create (str "http://localhost:" port path)))
+                                         (.header "X-Test-User-Id" (str test-user-id-a))
+                                         (.header "X-Test-Role" role)
+                                         (.GET) .build)]
+                         (.send client request handler)))
+        page "/glossary/Grain?page=2"]
+    (try
+      (let [html (.body (get-response page "editor" (HttpResponse$BodyHandlers/ofString)))
+            stream-url (second (re-find #"@get\(&apos;([^']+?)&apos;\)" html))]
+        (is (str/includes? html "<article id=\"app\"><h1>Grain</h1><p>A &lt;seed&gt;</p><small>Next page 3</small></article>"))
+        (is (= 1 (count (re-seq #"id=\"app\"" html))))
+        (is (some? stream-url))
+        (is (str/includes? (.body (get-response page "reader" (HttpResponse$BodyHandlers/ofString)))
+                           "<div id=\"app\"></div>"))
+        (when stream-url
+          (swap! state assoc :definition "Updated while prefetched")
+          (with-open [body (.body (get-response (str/replace stream-url "&amp;" "&")
+                                                "editor" (HttpResponse$BodyHandlers/ofInputStream)))]
+            (let [[patch] (parse-sse-events body 1 5000)]
+              (is (= "datastar-patch-elements" (:name patch)))
+              (is (str/includes? (:data patch) "Updated while prefetched"))))))
+      (finally (ws/stop server)))))
 
 ;; ====================================== ;;
 ;; resolve-events Unit Test                ;;
