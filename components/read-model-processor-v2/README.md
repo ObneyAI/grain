@@ -22,22 +22,9 @@ Reads need a started event store, a cache and a tenant UUID:
    :tenant-id tenant-id})
 ```
 
-Use one cache directory per event store. Set `:map-size` for the expected
-data and indexes in each environment. The default is 10 MiB. Start the JVM with
+Dedicate each cache directory to one event store. Start the JVM with
 `--add-opens=java.base/java.nio=ALL-UNNAMED` and
 `--add-opens=java.base/sun.nio.ch=ALL-UNNAMED`.
-
-A new managed cache opens a separate environment on first use of each tenant.
-Tenant-local writes can proceed concurrently. Set `:layout :shared` to use one
-writer for the deployment. Reopening an existing shared LMDB directory preserves
-its data, even when the layout is omitted. An explicit layout conflict fails at
-startup. To change layouts, use a fresh cache directory and verify that the
-event store retains the history needed to rebuild it.
-
-Share one managed cache per directory in the process. Close it at shutdown with
-`(.close cache)`. Closing waits for active reads and releases all opened
-environments. Environments stay open between reads. Existing raw KV stores and
-custom backends supplied as `:cache` continue to use a single store.
 
 Define each event type with `defevent` before appending instances with `->event`.
 
@@ -54,6 +41,38 @@ Define each event type with `defevent` before appending instances with `->event`
                                   :body {:customer-id customer-id :first-name "Ada"
                                          :last-name "Lovelace" :email "ada@example.com"}})]})
 ```
+
+### Choosing a cache layout
+
+Set `:layout` once when the application opens its cache. Ordinary, partitioned
+and keyed models all use the tenant UUID from the read context.
+
+| Layout | Writes | Resource use |
+|---|---|---|
+| `:per-tenant` (default for a new directory) | Each tenant gets its own LMDB writer on first use. A busy tenant can commit while another holds its writer. | One open environment per distinct tenant accessed by this process. |
+| `:shared` | All tenants in the environment take turns using one writer. | One environment across all tenants. |
+
+Omit `:layout` when reopening a directory to reuse its existing layout and
+checkpoints, including a legacy shared cache. An explicit layout that conflicts
+with the directory fails at startup. To switch layouts, point the deployment
+at a fresh directory after confirming that the event store retains enough
+history to rebuild the projections. Raw KV stores supplied as `:cache` continue
+to use a single store.
+
+Share one cache manager per directory within a process. Set `:map-size` for the
+data and indexes in each environment (default 10 MiB). `:max-readers` also
+applies per environment. Stop the cache's users and call `(.close cache)` at
+shutdown. Closing waits for active uses and releases the environments.
+
+**File descriptors.** LMDB holds file descriptors for its data and lock files.
+In per-tenant mode, an environment stays open after a read finishes or a lease
+moves. Size the process limit for the distinct tenants a node will touch over
+its lifetime, including cross-tenant reads. On Linux, compare the count in
+`/proc/<jvm-pid>/fd` before and after warming a representative tenant set.
+Allow room for sockets and other files when comparing that count with “Max open
+files” in `/proc/<jvm-pid>/limits`. For a Linux ECS task, the deployment can
+set the container's `nofile` soft and hard limits in the task definition's
+`ulimits` array. [Amazon ECS container limits](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_Ulimit.html)
 
 ## Keyed models
 
@@ -350,21 +369,30 @@ several models, or one model several times, from one consistent snapshot, use
      :balance (:balance-cents (rmp/value session :billing/ledger id))}))
 ```
 
-The session catches up the named models and calls `f` with a consistent cache snapshot. Reads must finish, and reducibles from `values` and
-`index-values` must be consumed, before `f` returns. Reading a model that was
-not named throws. Sessions cannot be nested. The two-argument form,
-`(read-session [[ctx-a models-a] [ctx-b models-b]] (fn [[a b]] ...))`, prepares
-several contexts at once, for example different scopes or tenants. They must
-share one deployment cache and event store. A session within one environment
-opens one read transaction. Across environments Grain pins each snapshot and
-checks that all earlier snapshots were still current at the last pin. A racing
-commit can cause a retry before the callback starts. Sustained writes can delay
-acquisition. Writers can continue while the callback runs. `query` opens a
-session for its models.
+For a cross-tenant read, pass contexts backed by the same cache manager and
+event store. The callback receives session contexts in request order.
 
-The snapshot is of the cache. Each model is caught up to the head captured at
-the start of the session; the session does not make independent models a
-transaction over the event log.
+```clojure
+(defn customers-by-tenant [context tenant-a tenant-b customer-id]
+  (let [request (fn [tenant] [(assoc context :tenant-id tenant) [:crm/customers]])]
+    (rmp/read-session [(request tenant-a) (request tenant-b)]
+      (fn [sessions]
+        (mapv #(rmp/value % :crm/customers customer-id) sessions)))))
+```
+
+The two lookups see cache states that existed at the same instant. Each
+model covers at least the head captured for its own tenant. Those heads can be
+captured at different times, so this guarantee applies to the projections.
+
+Within one environment Grain opens one read transaction. Across environments
+it pins each snapshot and checks that the earlier snapshots were still current
+when the last was pinned. A concurrent commit can force a retry. Sustained
+writes can therefore delay the start of the callback. Once the snapshot is
+ready, Grain calls the callback once and writers can keep committing.
+
+Finish all reads on the callback thread and consume reducibles from `values`
+and `index-values` before returning. Reading an undeclared model or nesting a
+session throws. `query` opens a session for its models.
 
 ### Lower-level reads
 
@@ -527,8 +555,13 @@ to configure metric dimensions.
 `interface.testing` exposes cache-key and L1 helpers for ordinary-model
 integration tests. Run the component suite from the repository root with
 `clojure -M:poly test :all-bricks :dev project:development brick:read-model-processor-v2`.
-For the live lifecycle and segmented-cache scenarios, run
-`clojure -M:dev scripts/live-test.clj read-models`. The ranked-membership benchmark is the `-main` of
+Run `clojure -M:dev scripts/live-test.clj read-models` for the three-node
+Docker suite with PostgreSQL. It tests cold and warm reads, segmented cache
+updates, independent tenant writers, cross-tenant snapshots during commits
+from another JVM, Linux descriptor use in both layouts, and checkpoint
+recovery after a lease handoff.
+
+The ranked-membership benchmark is the `-main` of
 `interface_test.clj`; run it from `projects/grain-core-v2`:
 
 ```sh
