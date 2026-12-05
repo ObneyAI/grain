@@ -95,6 +95,22 @@ contract Store {
     transact: (mode: String, callback: Any) -> Any
     validated_update: (prefix: Any, validate: Any, update: Any) -> Any
 
+    @invariant ManagedTenantEnvironments
+        -- Opening a new read-model cache defaults to independent tenant stores.
+        -- First use of a tenant UUID opens its durable environment exactly once
+        -- per live manager. Other tenants can write concurrently. Shared layout
+        -- reuses one environment. Reopening preserves the layout, including
+        -- pre-existing shared data. A conflicting explicit layout fails at open.
+        -- Raw and managed callers cannot open the same directory twice in one
+        -- process. Concurrent first opens from different processes agree on the
+        -- layout. A failed tenant open may be retried and leaves other tenants usable.
+        -- Closing drains active uses, releases all environments and rejects new uses.
+
+    @invariant CommonSnapshot
+        -- Coordinated reads pin one snapshot per requested environment and only
+        -- expose a set that existed simultaneously. Retries release all readers
+        -- before trying again. Callback failure and interruption release resources.
+
     @invariant MutationAwareValidation
         -- Write callbacks may use a validated update over a nonempty byte-key
         -- prefix. The caller supplies a stable validator function identity,

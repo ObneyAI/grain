@@ -12,7 +12,6 @@
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.grain.periodic-task.interface :as pt]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
-            [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [com.brunobonacci.mulog :as u]
             [nrepl.server :as nrepl]
@@ -225,7 +224,7 @@
                                            :event-pubsub event-pubsub
                                            :poll-interval-ms 100
                                            :batch-size 100})
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "cp-test"}))
+        cache (lmdb/open-read-model-cache {:storage-dir cache-dir :db-name "cp-test"})
 
         ;; Control plane — include address in node metadata for routing
         cp (control-plane/start {:event-store event-store
@@ -343,7 +342,7 @@
   (nrepl/stop-server nrepl-server)
   (event-tailer/stop event-tailer)
   (pubsub/stop event-pubsub)
-  (kv/stop cache)
+  (.close ^java.io.Closeable cache)
   (es/stop event-store)
   (console-stop)
   (println "Stopped."))

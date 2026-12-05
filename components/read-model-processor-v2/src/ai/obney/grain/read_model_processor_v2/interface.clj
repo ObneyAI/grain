@@ -383,7 +383,7 @@
    reducibles consumed, before f returns. Only the named models can be read.
 
    The two-argument form takes [[context model-names] ...], for example several
-   scopes or tenants; all contexts must share one cache and event store, and f
+   scopes or tenants; all contexts must share one deployment cache and event store, and f
    receives a vector of session contexts in the same order. Sessions cannot be
    nested."
   ([context model-names f]

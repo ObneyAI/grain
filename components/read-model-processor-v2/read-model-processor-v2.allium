@@ -686,6 +686,20 @@ contract KeyedFoldReads {
         -- or failure. Its valid consumption lifetime is explicit. Detached
         -- accumulated state or result values do not expire with the traversal.
 
+    @invariant TenantCachePlacement
+        -- Ordinary, partitioned and keyed projections route from the trusted tenant
+        -- and deployment cache. A new managed cache gives each tenant an independent
+        -- writer by default. An existing shared cache retains its data and layout.
+        -- The deployment may select shared storage. Model declarations are identical.
+
+    @invariant CrossTenantCacheSnapshot
+        -- A session over one deployment cache and event store observes projections
+        -- that coexisted at one instant, including across tenant storage boundaries.
+        -- Every model covers its captured tenant head. Concurrent writes during
+        -- snapshot acquisition may require another attempt before invoking the
+        -- caller. The caller runs at most once, with contexts in request order.
+        -- Each tenant can continue writing while the session consumes its snapshot.
+
     @invariant CompositionRemainsAQuery
         -- Queries can combine independent models' results in a scoped read
         -- session sharing one cache and event store. Each prepared model retains

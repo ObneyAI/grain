@@ -11,22 +11,33 @@ Reads need a started event store, a cache and a tenant UUID:
 ```clojure
 (require '[ai.obney.grain.read-model-processor-v2.interface :as rmp :refer [defreadmodel]]
          '[ai.obney.grain.event-store-v3.interface :as es]
-         '[ai.obney.grain.kv-store.interface :as kv]
          '[ai.obney.grain.kv-store-lmdb.interface :as lmdb])
 
 (def tenant-id (random-uuid))
 (def context
   {:event-store (es/start {:conn {:type :in-memory}})
-   :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir "./data/read-models"
-                                           :db-name "read-models"
-                                           :map-size (* 64 1024 1024)}))
+   :cache (lmdb/open-read-model-cache {:storage-dir "./data/read-models"
+                                       :db-name "read-models"
+                                       :map-size (* 64 1024 1024)})
    :tenant-id tenant-id})
 ```
 
 Use one cache directory per event store. Set `:map-size` for the expected
-data and indexes. The default is 10 MiB. Start the JVM with
+data and indexes in each environment. The default is 10 MiB. Start the JVM with
 `--add-opens=java.base/java.nio=ALL-UNNAMED` and
 `--add-opens=java.base/sun.nio.ch=ALL-UNNAMED`.
+
+A new managed cache opens a separate environment on first use of each tenant.
+Tenant-local writes can proceed concurrently. Set `:layout :shared` to use one
+writer for the deployment. Reopening an existing shared LMDB directory preserves
+its data, even when the layout is omitted. An explicit layout conflict fails at
+startup. To change layouts, use a fresh cache directory and verify that the
+event store retains the history needed to rebuild it.
+
+Share one managed cache per directory in the process. Close it at shutdown with
+`(.close cache)`. Closing waits for active reads and releases all opened
+environments. Environments stay open between reads. Existing raw KV stores and
+custom backends supplied as `:cache` continue to use a single store.
 
 Define each event type with `defevent` before appending instances with `->event`.
 
@@ -339,13 +350,17 @@ several models, or one model several times, from one consistent snapshot, use
      :balance (:balance-cents (rmp/value session :billing/ledger id))}))
 ```
 
-The session catches up the named models once, then calls `f` inside one LMDB
-read transaction. Reads must finish, and reducibles from `values` and
+The session catches up the named models and calls `f` with a consistent cache snapshot. Reads must finish, and reducibles from `values` and
 `index-values` must be consumed, before `f` returns. Reading a model that was
 not named throws. Sessions cannot be nested. The two-argument form,
 `(read-session [[ctx-a models-a] [ctx-b models-b]] (fn [[a b]] ...))`, prepares
 several contexts at once, for example different scopes or tenants. They must
-share one cache and event store. `query` opens a session for its models.
+share one deployment cache and event store. A session within one environment
+opens one read transaction. Across environments Grain pins each snapshot and
+checks that all earlier snapshots were still current at the last pin. A racing
+commit can cause a retry before the callback starts. Sustained writes can delay
+acquisition. Writers can continue while the callback runs. `query` opens a
+session for its models.
 
 The snapshot is of the cache. Each model is caught up to the head captured at
 the start of the session; the session does not make independent models a

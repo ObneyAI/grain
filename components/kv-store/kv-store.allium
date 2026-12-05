@@ -156,6 +156,21 @@ contract TransactionalKeyValueStore {
 -- Surfaces
 ------------------------------------------------------------
 
+contract TenantStoreProvider {
+    with_tenant_stores: (tenants: List<Any>, callback: Any) -> Any
+    with_read_transactions: (stores: List<Any>, callback: Any) -> Any
+
+    @invariant CommonCommittedView
+        -- A managed cache resolves tenant stores for the duration of a caller.
+        -- A joint read supplies callback-scoped operations for a common instant
+        -- across those stores. A single store needs only its ordinary read transaction.
+}
+
+surface TenantStoreBoundary {
+    contracts:
+        fulfils TenantStoreProvider
+}
+
 surface TransactionalKeyValueBoundary {
     contracts:
         fulfils TransactionalKeyValueStore
