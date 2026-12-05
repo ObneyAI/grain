@@ -67,12 +67,6 @@ Claude Code and Codex plugin manifests are included at the repository root. Use
 `/grain` as the composed entry point; it delegates behavioural phases to Allium
 and adds topology, runtime, and trace-link verification.
 
-## Example App: Grain Todo List
-
-[`grain-todo-list`](https://github.com/ObneyAI/grain-todo-list) is a compact teaching app for learning how to build with Grain. It demonstrates command handlers, event schemas, read models, query handlers, todo processors, periodic tasks, server-rendered Datastar UI, auth/session flow, and Integrant system composition in a small Clojure project.
-
-The app repository includes its own [README](https://github.com/ObneyAI/grain-todo-list/blob/main/README.md), agent notes in [`AGENTS.md`](https://github.com/ObneyAI/grain-todo-list/blob/main/AGENTS.md), and a deeper architecture reference in [`doc/pattern-compendium.md`](https://github.com/ObneyAI/grain-todo-list/blob/main/doc/pattern-compendium.md).
-
 ## Packages
 
 > Full package details and deps.edn snippets: [docs/packages.md](docs/packages.md)
@@ -124,9 +118,9 @@ Grain is MIT licensed. We use it in production, but it's actively evolving. The 
 
 ## Media and Resources
 
-### Grain Sessions
+Start a new Grain application with [grain-starter](https://github.com/ObneyAI/grain-starter).
 
-This seven-part series walks through the Grain Todo List example app.
+### Grain Sessions
 
 - [Episode 1](https://youtu.be/tO--joFrYUE)
 - [Episode 2](https://youtu.be/plMAG4FASdk)
@@ -135,11 +129,13 @@ This seven-part series walks through the Grain Todo List example app.
 - [Episode 5](https://youtu.be/JdQtSLHoCQk)
 - [Episode 6](https://www.youtube.com/watch?v=DapS58hBSI0)
 - [Episode 7](https://www.youtube.com/watch?v=kb7Qc_nafng)
+- [Episode 8](https://youtu.be/yRppLNSg_CY?si=z4kMI26lsWs3NdrB)
+- [Episode 9](https://youtu.be/Q3cgEXZErtI?si=wWP9I3hFuGqErRUb)
 
 ### More Information
 
 - **Docs**: [Core Concepts](docs/core-concepts.md) | [Event Definitions and Retention](docs/event-definitions-and-retention.md) | [Event Model](docs/event-model.md) | [Allium Specs](docs/allium-specs.md) | [Distributed Coordination](docs/distributed-coordination.md) | [Datastar](docs/datastar.md) | [Datastar UI](docs/datastar-ui.md) | [Code Agent Tools](docs/code-agent-tools.md) | [Packages](docs/packages.md)
-- **Examples**: [`grain-todo-list`](https://github.com/ObneyAI/grain-todo-list), `bases/example-base`, `components/example-service`, `development/src/example_app_demo.clj`
+- **Examples**: `bases/example-base`, `components/example-service`, `development/src/example_app_demo.clj`
 - **Talks**: [*Building Simple Systems in the World of Natural Language Programming*](https://youtu.be/YKFxDDtfJVI?si=RJOkPD156OHZFSX9) (Clojure/Conj 2026) | [*Agentic Workflows with Grain*](https://www.youtube.com/watch?v=hvchFTa5z0I) (Scicloj #11, Sep 2025) | [*Practicing Grain*](https://www.youtube.com/watch?v=IUzXfvOH2t0) (Scicloj #12, Oct 2025)
 - **Interview**: [*Why Lisp Thrives In The Age Of AI*](https://youtu.be/WhXPEmdNRpA?si=ZhZfyWeOCEFxnzt1) (Developer Voices, Nov 2026)
 - **Slack**: [#grain](https://clojurians.slack.com/archives/C099K3D7XRV) on Clojurians
