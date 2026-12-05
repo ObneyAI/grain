@@ -1,6 +1,6 @@
 (ns ai.obney.grain.read-model-processor-v2.tenant-cache-test
   (:require [ai.obney.grain.kv-store.interface :as kv]
-            [ai.obney.grain.kv-store-lmdb.core :as native]
+            [ai.obney.grain.kv-store-lmdb.interface.testing :as lmdb-testing]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.read-model-processor-v2.interface :as rm]
             [ai.obney.grain.read-model-processor-v2.interface-test :as fixture]
@@ -44,21 +44,13 @@
                    (fixture/keyed-append! ctx [{:owner "x" :delta 1}])
                    (rm/value ctx model "x"))
           read! (fn [ctx] (:n (rm/value ctx model "x")))
-          owner (Thread/currentThread)
-          a-env (kv/with-tenant-stores cache [(:tenant-id a)] #(-> % vals first :env))
-          raced? (atom false) calls (atom 0)
-          open-read @#'native/open-read-transaction]
+          store-a (kv/with-tenant-stores cache [(:tenant-id a)] #(get % (:tenant-id a)))
+          raced? (atom false) calls (atom 0)]
       (doseq [ctx [a b]] (write! ctx))
       ;; A is pinned at 1. Commit A=2, then B=2, before pinning B.
       ;; The pair [1 2] never existed, even though each half is committed.
-      (with-redefs-fn
-        {#'native/open-read-transaction
-         (fn [env]
-           (let [txn (open-read env)]
-             (when (and (identical? env a-env) (identical? owner (Thread/currentThread))
-                        (compare-and-set! raced? false true))
-               @(future (write! a) (write! b)))
-             txn))}
+      (lmdb-testing/after-first-joint-pin store-a
+        (fn [] @(future (write! a) (write! b)) (reset! raced? true))
         #(is (= [2 2]
                 (rm/read-session [[a [model]] [b [model]]]
                   (fn [[sa sb]]
