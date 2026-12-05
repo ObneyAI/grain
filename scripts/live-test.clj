@@ -805,16 +805,19 @@
 ;; Read model scenarios             ;;
 ;; -------------------------------- ;;
 
+(defn- check-read-model-result! [result]
+  (when (check "Read-model scenario returned assertions"
+               (and (map? (:checks result)) (seq (:checks result))))
+    (doseq [[description passed?] (:checks result)]
+      (check description (true? passed?)))))
+
 (defn- read-model-scenario! [operation]
   (let [result (eval-read primary-port
                  (format "(do
                             (require '[ai.obney.grain.control-plane-test-base.read-model-scenarios :as rms])
                             (rms/%s (:event-store @app/app)))" operation)
                  180000)]
-    (when (check "Read-model scenario returned assertions"
-                 (and (map? (:checks result)) (seq (:checks result))))
-      (doseq [[description passed?] (:checks result)]
-        (check description (true? passed?))))))
+    (check-read-model-result! result)))
 
 (defn scenario-19 []
   (header "Scenario 19: Read model cold build, warm reads, and L2 catch-up")
@@ -823,6 +826,57 @@
 (defn scenario-20 []
   (header "Scenario 20: Concurrent segmented projections and LMDB snapshot race")
   (read-model-scenario! "segmented"))
+
+(defn- tenant-cache-call [port operation & args]
+  (let [result (eval-read port
+                 (str "(do (require '[ai.obney.grain.control-plane-test-base.tenant-cache-scenarios :as tc]) "
+                      "(tc/" operation " @app/app " (str/join " " (map pr-str args)) "))")
+                 90000)]
+    (or result (throw (ex-info "Tenant cache scenario returned no result" {:operation operation :port port})))))
+
+(defn scenario-21 []
+  (header "Scenario 21: Tenant writer isolation and consistent cross-tenant reads")
+  (check-read-model-result! (tenant-cache-call primary-port "concurrency"))
+  (check-read-model-result! (tenant-cache-call primary-port "external-commits")))
+
+(defn scenario-22 []
+  (header "Scenario 22: Linux descriptor use for both cache layouts")
+  (check-read-model-result! (tenant-cache-call primary-port "descriptors")))
+
+(defn- await-lease [description lookup]
+  (let [deadline (+ (System/nanoTime) (* 30 1000000000))]
+    (loop []
+      (or (lookup (lease-details primary-port))
+          (if (< (System/nanoTime) deadline)
+            (do (Thread/sleep 250) (recur))
+            (throw (ex-info description {})))))))
+
+(defn scenario-23 []
+  (header "Scenario 23: Tenant lease handoff and recovery after process replacement")
+  (when (< (count (lease-details primary-port)) n-nodes)
+    (create-tenants! primary-port n-tenants))
+  (let [victim-id (:node-id (node-status victim-port))
+        survivors (into {} (for [port (butlast all-ports)] [(:node-id (node-status port)) port]))
+        ;; Use an account unique to this scenario so either tenant can already have history.
+        tenants (await-lease "Expected tenants on both the victim and a surviving node"
+                  (fn [leases]
+                    (let [a (some #(when (= victim-id (:owner %)) (:tenant %)) leases)
+                          b (some #(when (survivors (:owner %)) (:tenant %)) leases)]
+                      (when (and a b) (mapv parse-uuid [a b])))))]
+    (tenant-cache-call primary-port "post-batch" tenants 1)
+    (let [{:keys [directory balances]} (tenant-cache-call victim-port "checkpoint" tenants)]
+      (check "Victim node built both tenant checkpoints before restart" (= [1 10] balances))
+      (when (check "Victim node stopped" (zero? (:exit (compose "stop" victim-service))))
+        (try
+          (let [owner-port (await-lease "Tenant lease did not move to a surviving node"
+                             (fn [leases]
+                               (some #(when (= (str (first tenants)) (:tenant %))
+                                        (survivors (:owner %))) leases)))]
+            (tenant-cache-call owner-port "post-batch" tenants 2)
+            (check "New lease owner serves both balances while the former owner is offline"
+                   (= [3 30] (:balances (tenant-cache-call owner-port "checkpoint" tenants)))))
+          (finally (restart-victim!)))
+        (check-read-model-result! (tenant-cache-call victim-port "recovery" tenants directory))))))
 
 ;; -------------------------------- ;;
 ;; Main runner                      ;;
@@ -861,6 +915,9 @@
       (scenario-18))
     (scenario-19)
     (scenario-20)
+    (scenario-21)
+    (scenario-22)
+    (scenario-23)
 
     (catch Throwable t
       (swap! results update :error inc)

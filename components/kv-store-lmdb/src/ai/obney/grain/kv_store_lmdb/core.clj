@@ -3,7 +3,7 @@
   (:require [ai.obney.grain.kv-store.interface.protocol :as p])
   (:import [org.lmdbjava Cursor Dbi DbiFlags Env PutFlags Txn]
            [java.nio ByteBuffer]
-           [java.io File]))
+           [java.io File RandomAccessFile]))
 
 (def default-map-size
   "Default LMDB map size: 10 MB"
@@ -17,23 +17,50 @@
    threads. The lmdbjava default of 126 is too low for these workloads."
   1024)
 
-(defn start
+(def tenant-directory "read-model-tenants")
+
+;; liblmdb permits one open handle per physical environment in each process.
+;; The short-lived file lock also serializes layout selection across processes.
+(defonce ^:private open-directories (atom #{}))
+
+(defn open-directory [path f]
+  (when (nil? path) (throw (ex-info "LMDB requires a storage directory" {})))
+  (let [root (.getCanonicalFile (File. (str path)))
+        [previous _] (swap-vals! open-directories conj root)]
+    (when (contains? previous root)
+      (throw (ex-info "Cache directory is already open in this process" {:root (str root)})))
+    (let [released? (atom false)
+          release! #(when (compare-and-set! released? false true) (swap! open-directories disj root))]
+      (try
+        (.mkdirs root)
+        (with-open [file (RandomAccessFile. (File. root ".grain-layout.lock") "rw")
+                    _lock (.lock (.getChannel file))]
+          (f root release!))
+        (catch Throwable t (release!) (throw t))))))
+
+(defn open-environment
   [{{:keys [storage-dir db-name map-size max-readers]} :config
     :as kv-store}]
   (let [file (File. storage-dir)
-        _ (.mkdirs file)
+        _ (when (.exists (File. file tenant-directory))
+            (throw (ex-info "Per-tenant cache layout requires open-read-model-cache" {:root storage-dir})))
         env (.. (Env/create)
                 (setMapSize (long (or map-size default-map-size)))
                 (setMaxReaders (int (or max-readers default-max-readers)))
                 (setMaxDbs 1)
                 (open file nil))
-        dbi (.openDbi env db-name (into-array DbiFlags [DbiFlags/MDB_CREATE]))]
+        dbi (try (.openDbi env db-name (into-array DbiFlags [DbiFlags/MDB_CREATE]))
+                 (catch Throwable t (.close env) (throw t)))]
     (assoc kv-store :env env :db dbi ::validation-state (atom {:revision nil :proofs []}))))
 
-(defn stop
-  [{:keys [env db] :as _kv-store}]
-  (.close db)
-  (.close env))
+(defn start [store]
+  (open-directory (get-in store [:config :storage-dir])
+    (fn [_ release!] (assoc (open-environment store) ::release release!))))
+
+(defn stop [{:keys [env db] release! ::release}]
+  (try
+    (try (.close db) (finally (.close env)))
+    (finally (when release! (release!)))))
 
 (def ^:private no-put-flags (into-array PutFlags []))
 (def ^:private max-retained-value-size (* 64 1024))
@@ -204,6 +231,66 @@
 (defn- same-validation? [[validator prefix] other-validator other-prefix]
   (and (identical? validator other-validator) (= prefix other-prefix)))
 
+(defn- read-operations [{:keys [^Env env ^Dbi db]} txn spare k-buf check! invoke]
+  {:get (fn [k] (invoke false #(read-value db txn k-buf k)))
+   :reduce (fn [options rf initial]
+             (invoke false #(scan db txn k-buf spare options rf initial check!)))
+   :space (fn []
+            (invoke false #(let [info (.info env)]
+                             {:map-bytes (.mapSize info)
+                              :high-water-bytes (* (inc (.lastPageNumber info))
+                                                   (long (.pageSize (.stat env))))})))})
+
+(defn- read-snapshot-current? [^Env env ^Txn txn]
+  (= (.getId txn) (.lastTransactionId (.info env))))
+
+(defn- joint-read-attempt [stores retry-token f]
+  (let [pinned (java.util.ArrayList.)
+        active (volatile! true)
+        owner (Thread/currentThread)
+        failure (atom nil)
+        check! (fn [_]
+                 (when-not (and @active (identical? owner (Thread/currentThread)))
+                   (throw (ex-info "Transaction operation escaped its callback or thread" {}))))
+        invoke (fn [_ op]
+                 (try (check! false)
+                      (op)
+                      (catch Throwable t (compare-and-set! failure nil t) (throw t))))]
+    (try
+      (doseq [store stores]
+        (.add pinned (open-read-transaction (:env store))))
+      ;; At the last pin all earlier snapshots still coexisted if their
+      ;; durable revisions have not advanced. Includes commits by other processes.
+      (if (every? (fn [i] (read-snapshot-current? (:env (nth stores i)) (.get pinned i)))
+                  (range (dec (count stores))))
+        (let [ops (into {} (map-indexed
+                             (fn [i {:keys [^Env env] :as store}]
+                               [store (read-operations store (.get pinned i) nil
+                                                       (ByteBuffer/allocateDirect (.getMaxKeySize env))
+                                                       check! invoke)]) stores))
+              result (f ops)]
+          (when-let [cause @failure] (throw (ex-info "Read transaction failed" {} cause)))
+          result)
+        retry-token)
+      (finally
+        (vreset! active false)
+        (doseq [i (range (dec (.size pinned)) -1 -1)]
+          (.close ^Txn (.get pinned i)))))))
+
+(defn joint-read [stores f]
+  (let [previous (.get transactions)
+        envs (mapv :env stores)
+        retry-token (Object.)]
+    (when (some (or previous #{}) envs)
+      (throw (ex-info "Nested transactions on the same store are unsupported" {})))
+    (.set transactions (into (or previous #{}) envs))
+    (try
+      (loop []
+        (when (.isInterrupted (Thread/currentThread)) (throw (InterruptedException.)))
+        (let [result (joint-read-attempt stores retry-token f)]
+          (if (identical? retry-token result) (recur) result)))
+      (finally (if previous (.set transactions previous) (.remove transactions))))))
+
 (defn transact [{:keys [^Env env ^Dbi db] :as cache} mode f]
   (when-not (#{:read :write} mode)
     (throw (ex-info "Transaction mode must be :read or :write" {:mode mode})))
@@ -235,7 +322,7 @@
             (try
               (let [k-buf (ByteBuffer/allocateDirect (.getMaxKeySize env))
                     value-buffer (when (= mode :write) (value-buffer-writer))
-                    operations {:get (fn [k] (invoke false #(read-value db txn k-buf k)))
+                    operations (assoc (read-operations cache txn spare k-buf check! invoke)
                                 :put (fn [k v]
                                        (invoke true #(do
                                                        (invalidate-proofs! proofs k)
@@ -247,16 +334,7 @@
                                                           (invalidate-proofs! proofs k)
                                                           (let [deleted? (.delete db txn (fill-buffer k-buf k))]
                                                             (when deleted? (vreset! modified? true))
-                                                            deleted?))))
-                                :reduce (fn [options rf initial]
-                                          (invoke false #(scan db txn k-buf spare options rf initial check!)))
-                                ;; Map capacity vs the data file's last allocated page
-                                ;; (high-water, including free pages), as committed.
-                                :space (fn []
-                                         (invoke false #(let [info (.info env)]
-                                                          {:map-bytes (.mapSize info)
-                                                           :high-water-bytes (* (inc (.lastPageNumber info))
-                                                                                (long (.pageSize (.stat env))))})))}
+                                                            deleted?)))))
                     operations (cond-> operations
                                  proofs
                                  (assoc :with-validation

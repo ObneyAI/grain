@@ -19,6 +19,19 @@ store exhausts its write retries, the next scheduled coordination cycle uses
 the last committed state. A tenant poller whose checkpoint write fails resumes
 from its last durable checkpoint. See [v3 write contention](event-stores.md#write-contention).
 
+### Read-model caches during a handoff
+
+The tenant's event history stays in the shared event store when its lease
+moves. On the new owner, the first read catches up from that node's local
+projection checkpoint. A node with an empty cache rebuilds from retained
+events. A restarted node that reopens its previous directory can reuse its
+checkpoints and fold the events it missed. If tasks use ephemeral storage,
+account for that cold rebuild when sizing a rollout.
+
+With per-tenant LMDB, the former owner keeps the tenant's environment open
+until its cache manager closes. This matters when sizing nodes that serve
+many different tenants between deployments. [Choosing a cache layout](../components/read-model-processor-v2/README.md#choosing-a-cache-layout)
+
 ## Starting the Control Plane
 
 ```clojure

@@ -664,10 +664,13 @@
 
 (defn p [context {:keys [partition-fn entity-id-fn start-after] :as args}]
   (u/with-context {:read-model/name (:name args) :read-model/version (:version args)}
-    (let [args (cond-> args start-after (update :query add-watermark start-after))]
-    (if (and partition-fn entity-id-fn)
-    (p-partitioned context args)
-    (p-unpartitioned context args)))))
+    (let [args (cond-> args start-after (update :query add-watermark start-after))
+          project (if (and partition-fn entity-id-fn) p-partitioned p-unpartitioned)
+          {:keys [cache tenant-id]} context]
+      (if (kv/tenant-provider? cache)
+        (kv/with-tenant-stores cache [tenant-id]
+          (fn [stores] (project (assoc context :cache (get stores tenant-id)) args)))
+        (project context args)))))
 
 (defn key-join ^bytes [& arrays]
   (let [out (byte-array (reduce (fn [size ^bytes a] (+ size (alength a))) 0 arrays))]
@@ -3303,7 +3306,12 @@
     (fn []
       (vreset! running false)
       (.interrupt thread)
-      (.join thread 1000))))
+      ;; The caller holds the environment open until this worker exits. A
+      ;; native writer may take time to acquire its lock even after interrupt.
+      (loop [interrupted? false]
+        (if (try (.join thread) true (catch InterruptedException _ false))
+          (when interrupted? (.interrupt (Thread/currentThread)))
+          (recur true))))))
 
 (defn- read-rows ^ArrayList [tx ^bytes prefix from limit]
   (scan tx (cond-> {:prefix prefix} from (assoc :from from))
@@ -4453,39 +4461,56 @@
            [verified #{}]
            requests)))
 
+(defn- read-session-in-stores [requests registry provider stores f]
+  (let [store-for (fn [tenant] (if stores (get stores tenant) provider))
+        [requests identity-order] (requests-with-namespace-identities requests registry)
+        _ (namespace-check-identities! provider identity-order)
+        heads (capture-heads requests)
+        by-store (group-by #(store-for (first %)) identity-order)
+        ;; Pin in request order, even for sessions with several scopes per tenant.
+        ordered-stores (vec (distinct (map (comp store-for :tenant-id first) requests)))
+        routed (mapv (fn [[ctx shared models]]
+                       [(assoc ctx :cache (store-for (:tenant-id ctx))) shared models]) requests)
+        prepared (mapv (fn [[ctx _ models]] [ctx (select-keys registry (keys models)) models]) requests)
+        stale (Object.)]
+    (loop [verified {}]
+      (let [result
+            (kv/with-read-transactions provider ordered-stores
+              (fn [txs]
+                (let [prefixes (reduce-kv
+                                (fn [acc store identities]
+                                  (if-let [found (namespace-resolve-in (get txs store) identities)]
+                                    (into acc found)
+                                    (reduced nil)))
+                                {} by-store)
+                      tx-for (fn [ctx] (get txs (store-for (:tenant-id ctx))))]
+                  (if (and prefixes
+                           (every? (fn [[ctx _ models]]
+                                     (every? #(model-fresh? (tx-for ctx) registry heads prefixes verified ctx %)
+                                             models))
+                                   requests))
+                    (f (mapv (fn [[ctx definitions models]]
+                               (session-context ctx (tx-for ctx) provider (:event-store ctx)
+                                                prefixes definitions models))
+                             prepared))
+                    stale))))]
+        (if (identical? stale result)
+          (do (doseq [[store identities] by-store] (namespace-resolve! store identities))
+              (recur (catch-up-session-models registry routed heads verified)))
+          result)))))
+
 (defn keyed-read-session [requests registry f]
   (when-not (seq requests)
     (throw (ex-info "Read session requires at least one request" {})))
-  (let [cache (:cache (ffirst requests))
-        event-store (:event-store (ffirst requests))]
+  (let [{:keys [cache event-store]} (ffirst requests)]
     (when-not cache
       (throw (ex-info "Read session requires :cache" {})))
     (doseq [request requests]
       (validate-session-request! cache event-store registry request))
-    (let [[requests identity-order] (requests-with-namespace-identities requests registry)
-          _ (namespace-check-identities! cache identity-order)
-          heads (capture-heads requests)
-          prepared (mapv (fn [[ctx _ model-identities]]
-                           [ctx (select-keys registry (keys model-identities)) model-identities])
-                         requests)
-          serve-if-fresh (fn [verified]
-                           (kv/transact cache :read
-                             (fn [tx]
-                               (let [prefixes (namespace-resolve-in tx identity-order)
-                                     request-fresh? (fn [[ctx _ model-identities]]
-                                                      (every? #(model-fresh? tx registry heads prefixes verified ctx %)
-                                                              model-identities))]
-                                 (if-not (and prefixes (every? request-fresh? requests))
-                                   ::stale
-                                   (f (mapv (fn [[ctx definitions model-identities]]
-                                              (session-context ctx tx cache event-store prefixes definitions model-identities))
-                                            prepared)))))))]
-      (loop [verified {}]
-        (let [result (serve-if-fresh verified)]
-          (if-not (identical? ::stale result)
-            result
-            (do (namespace-resolve! cache identity-order)
-                (recur (catch-up-session-models registry requests heads verified)))))))))
+    (if (kv/tenant-provider? cache)
+      (kv/with-tenant-stores cache (mapv (comp :tenant-id first) requests)
+        #(read-session-in-stores requests registry cache % f))
+      (read-session-in-stores requests registry cache nil f))))
 
 (defn- keyed-with-reader [ctx name d f]
   (if-let [session (::keyed/session ctx)]
