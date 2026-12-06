@@ -1,5 +1,7 @@
 # Desktop retention at scale
 
+For a direct engine comparison, see the [repeated trials on one Linux host](desktop-retention-matched.md).
+
 ## Results at 100,000 interactions
 
 The operation + layout run retired 94,980 domain records and their 94,980

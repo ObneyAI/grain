@@ -119,6 +119,41 @@
       {:write (assoc (stats samples) :elapsed-ms elapsed :per-second (/ (* 1000 (alength samples)) elapsed))
        :cutoff @cutoff})))
 
+(defn write-partition! [store rows ^doubles samples indices]
+  (reduce (fn [first-time i]
+            (let [[user change] (rows i)
+                  t (System/nanoTime)
+                  {:keys [event conflicts]} (write-one! store tenant user change)]
+              (aset samples i (ms t))
+              (require! (zero? conflicts) "Disjoint accounts conflicted" {:i i})
+              (or first-time (:event/timestamp event))))
+          nil indices))
+
+(defn load-four-writers! [store rows]
+  ;; Each writer owns a disjoint set of accounts and preserves its input order.
+  (let [samples (double-array interactions)
+        owner (fn [i] (let [[^UUID user] (rows i)] (mod (.getLeastSignificantBits user) 4)))
+        partitions (fn [from to] (vals (group-by owner (range from to))))
+        warm (partitions 0 warmup)
+        historical (partitions warmup split)
+        recent (partitions split interactions)
+        phase! (fn [groups]
+                 (let [go (CountDownLatch. 1)
+                       workers (mapv (fn [indices]
+                                       (future (.await go) (write-partition! store rows samples indices)))
+                                     groups)]
+                   (.countDown go)
+                   (mapv deref workers)))]
+    (phase! warm)
+    (let [t (System/nanoTime)
+          ;; The barrier keeps every historical commit strictly before the recent window.
+          _ (phase! historical)
+          cutoff (first (sort (phase! recent)))
+          elapsed (ms t)]
+      {:write (assoc (stats (drop warmup samples)) :elapsed-ms elapsed
+                     :per-second (/ (* 1000 (- interactions warmup)) elapsed))
+       :cutoff cutoff})))
+
 (defn recover! [dir store tenant expected]
   (let [cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir (str (io/file dir (str (random-uuid))))
                                                 :db-name "layouts"}))
@@ -206,7 +241,8 @@
       (require! (empty? (es/tenants store)) "Expected an empty disposable store" {})
       (let [rows (fixture)
             expected (reduce (fn [m [user change]] (update m user (fnil advance desktop/initial) change)) {} rows)
-            {:keys [write cutoff]} (load! store rows)
+            writers (if (some #{"--four-writers"} *command-line-args*) 4 1)
+            {:keys [write cutoff]} (if (= writers 4) (load-four-writers! store rows) (load! store rows))
             before (storage store)
             cold #(mapv (fn [_] (recover! dir store tenant expected)) (range 3))
             before-cold (cold)
@@ -215,7 +251,7 @@
             after (storage store)]
         (require! (= interactions (:event-count before)) "Initial row count" before)
         (require! (= (- interactions (get compacted :deleted 0)) (:event-count after)) "Retained row count" after)
-        {:backend backend :shape shape :interactions interactions :accounts account-count
+        {:backend backend :shape shape :interactions interactions :accounts account-count :writers writers
          :warmup warmup :batch-limit compact-limit :write write :storage-before before
          :recovery-before before-cold :compaction compacted :storage-after after
          :recovery-after (when bounded? (cold)) :four-writers-one-account (hot-account! dir store)
