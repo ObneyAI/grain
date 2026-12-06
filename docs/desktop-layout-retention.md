@@ -3,14 +3,17 @@
 Keep complete history for the existing `:desktop/layout-changed` event. Its
 payload describes one interaction. Yesterday's move can determine where Notes
 opens even after today's resize. The current Desktop command can append either
-interaction without first reading the layout. Desktop has reported no measured
-storage or replay bottleneck that warrants changing this design.
+interaction without first reading the layout.
 
-If retiring old interactions becomes a product requirement, a fresh Desktop
-stream can use Grain's existing keep-latest policy. The executable example
+To retire old interactions, a fresh Desktop stream can use Grain's existing
+keep-latest policy. The executable example
 below recovers the same layout as full operation replay on all three v3 stores.
 It exercises a possible application event model. Grain's public API and the
 sibling application's deployed event model stay as they are.
+
+The scale benchmark also exercises a combined record containing the original
+interaction and its resulting layout. This lets a reader inspect what changed
+for each retained event. [Desktop retention benchmark](desktop-retention-benchmark.md)
 
 | Approach | Recovery and cost |
 | --- | --- |
