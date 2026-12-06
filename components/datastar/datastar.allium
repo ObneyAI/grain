@@ -36,7 +36,7 @@
 --   - the command processor, query processor, read-model processor, pubsub and
 --     event-tailer internals (referenced here only as the contracts this
 --     boundary relies on; each is owned by its own component).
---   - logging and metrics.
+--   - log transport and metrics.
 --
 -- Conformance notes (where each guarantee is captured) appear inline with the
 -- contract invariants and surface guarantees below; they correspond to the
@@ -593,6 +593,27 @@ surface LiveViewBoundary {
         -- Both reads use the same authorization, tenant, and decoded request
         -- inputs. A denied or failed read exposes no query content. Opening the
         -- live view reads current state, including edits since the page request.
+
+    @guarantee PageMetadata
+        -- A page may derive its document title and additional head content from
+        -- the request and, in html mode, the same authorized result as the body.
+        -- Shell mode supplies only the request. Existing route titles and head
+        -- content remain available. A failed or denied read contributes no metadata.
+
+    @guarantee PageStatus
+        -- An authorized html result can specify the document's response status.
+        -- A missing resource is reported as not found (404). A successful empty
+        -- collection retains the default success status. Query faults and
+        -- exceptions rendering the document return a generic server error (500).
+        -- Incorrect, forbidden and conflicting query results retain their HTTP
+        -- meanings (400, 403, 409). Statuses that forbid a body send no document.
+        -- The status of a document is settled before its live stream opens.
+
+    @guarantee RenderFailureDiagnostic
+        -- A thrown page or stream render emits one diagnostic through the app's
+        -- existing structured logging pipeline with the query and original exception.
+        -- The response never reveals exception details. A failed live render
+        -- can be retried on the next refresh of an open view.
 
     @guarantee RendersOnChangeOnly
         -- An open view is re-rendered on relevant change (a subscribed domain

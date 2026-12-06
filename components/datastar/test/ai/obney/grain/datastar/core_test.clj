@@ -16,6 +16,8 @@
             [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.webserver.interface :as ws]
             [cognitect.anomalies :as anom]
+            [ai.obney.grain.query-processor.core :as-alias qp-core]
+            [com.brunobonacci.mulog :as u]
             [io.pedestal.http :as http]
             [io.pedestal.http.sse :as sse])
   (:import [java.io BufferedReader InputStreamReader InputStream]
@@ -31,6 +33,7 @@
   {:test/counters [:map]
    :test/auto-counters [:map]
    :test/event-counters [:map]
+   :test/diagnostic-page [:map [:page :int] [:term :string]]
    :test/glossary [:map [:page :int] [:term :string]]
    :test/tagged-counters [:map]
    :test/filterable-counters [:map [:filter {:optional true} :string]]
@@ -1594,9 +1597,126 @@
     (testing "an anomaly cannot contribute markup, and the page can still connect"
       (let [body (render opt-in {:handler-fn (constantly {::anom/category ::anom/fault
                                                           :datastar/hiccup [:main#app "partial result"]})} :reader)]
-        (is (str/includes? body empty-target))
+        (is (str/includes? body "<div id=\"app\">Unable to render page</div>"))
         (is (not (str/includes? body "partial result")))
         (is (str/includes? body "data-init="))))))
+
+(deftest e2e-page-metadata-status-and-diagnostics-test
+  (let [reads (atom [])
+        metadata-inputs (atom [])
+        failure (ex-info "private failure detail" {})
+        records (atom [])
+        entry {:datastar/path "/pages/:term"
+               :authorized? #(= :editor (get-in % [:auth-claims :role]))
+               :datastar/interceptors [(inject-auth-from-header-interceptor)]
+               :handler-fn
+               (fn [{{:keys [term page]} :query}]
+                 (swap! reads conj [term page])
+                 (case term
+                   "missing" {::anom/category ::anom/not-found :query/result "private"}
+                   "throw" (throw failure)
+                   "nil" nil
+                   "lazy" {:datastar/hiccup [:main (lazy-seq (throw failure))]}
+                   "gone" {:datastar/status 410 :datastar/hiccup [:main "Retired"]}
+                   "empty" {:query/result []}
+                   "incorrect" {::anom/category ::anom/incorrect}
+                   "forbidden" {::anom/category ::anom/forbidden}
+                   "conflict" {::anom/category ::anom/conflict}
+                   "no-content" {:datastar/status 204}
+                   "reset" {:datastar/status 205}
+                   "unmodified" {:datastar/status 304}
+                   "invalid" {:datastar/status "404"}
+                   "bad-range" {:datastar/status 600}
+                   {:query/result (str term "<" page) :datastar/hiccup [:main term]}))}
+        metadata (fn [{:keys [request result]}]
+                   (swap! metadata-inputs conj [(:uri request) (:query/result result)])
+                   (when (= "/pages/bad-head" (:uri request)) (throw failure))
+                   (let [title (if (string? (:query/result result))
+                                 (:query/result result) (:uri request))]
+                     {:title title :head [:meta {:property "og:title" :content title}]}))
+        context {:query-registry {:test/diagnostic-page entry}}
+        defaults {:datastar/shim-opts {:head (fn [] [:link {:href "/base.css"}])
+                                       :page-meta metadata}}
+        routes (into (ds/routes context {} (assoc defaults :datastar/initial-render :html))
+                     (map (fn [route] (update route 4 #(keyword "shell" (name %))))
+                          (ds/routes context {:test/diagnostic-page {:datastar/path "/shell/:term"}} defaults)))
+        server (ws/start {:http/routes routes :http/port 0 :http/join? false})
+        batch-id (random-uuid)
+        delivered (promise)
+        stop-publisher (u/start-publisher!
+                        {:type :console
+                         :transform (fn [events]
+                                      (doseq [event events]
+                                        (when (= :test/diagnostic-page (or (:query-name event) (:query event)))
+                                          (swap! records conj event))
+                                        (when (= batch-id (:batch-complete event))
+                                          (deliver delivered true)))
+                                      [])})
+        client (HttpClient/newHttpClient)
+        fetch (fn [path role]
+                (let [uri (URI/create (str "http://localhost:" (get-server-port server) path "?page=2"))
+                      req (-> (HttpRequest/newBuilder uri)
+                              (.header "X-Test-User-Id" (str test-user-id-a))
+                              (.header "X-Test-Role" role)
+                              (.timeout (java.time.Duration/ofSeconds 5)) .build)]
+                  (.send client req (HttpResponse$BodyHandlers/ofString))))]
+    (try
+      (doseq [term ["One" "Two"]]
+        (let [response (fetch (str "/pages/" term) "editor")
+              html (.body response)
+              title (str term "&lt;2")]
+          (is (= 200 (.statusCode response)))
+          (is (= 1 (count (re-seq #"<title>" html))))
+          (is (str/includes? html (str "<title>" title "</title>")))
+          (is (str/includes? html "property=\"og:title\""))
+          (is (str/includes? html (str "content=\"" title "\"")))
+          (is (str/includes? html "/base.css"))
+          (is (str/includes? html (str "<main>" term "</main>")))))
+      (is (= [["One" 2] ["Two" 2]] @reads))
+      (let [shell (fetch "/shell/One" "editor")]
+        (is (str/includes? (.body shell) "<title>/shell/One</title>"))
+        (is (= ["/shell/One" nil] (last @metadata-inputs)))
+        (is (= 2 (count @reads))))
+      (let [before (count @metadata-inputs)
+            denied (fetch "/pages/One" "reader")
+            missing (fetch "/pages/missing" "editor")]
+        (is (= 404 (.statusCode missing)))
+        (is (= before (count @metadata-inputs)))
+        (is (= 3 (count @reads)))
+        (is (not (str/includes? (.body missing) "private")))
+        (is (not (str/includes? (.body denied) "og:title"))))
+      (is (= 200 (.statusCode (fetch "/pages/empty" "editor"))))
+      (let [gone (fetch "/pages/gone" "editor")]
+        (is (= 410 (.statusCode gone)))
+        (is (str/includes? (.body gone) "<main>Retired</main>")))
+      (doseq [[term status] [["incorrect" 400] ["forbidden" 403] ["conflict" 409]]]
+        (is (= status (.statusCode (fetch (str "/pages/" term) "editor")))))
+      (doseq [[term status] [["no-content" 204] ["reset" 205] ["unmodified" 304]]]
+        (let [response (fetch (str "/pages/" term) "editor")]
+          (is (= status (.statusCode response)))
+          (is (empty? (.body response)))))
+      (doseq [term ["throw" "nil" "lazy" "bad-head" "invalid" "bad-range"]]
+        (let [response (fetch (str "/pages/" term) "editor")]
+          (is (= 500 (.statusCode response)) term)
+          (is (str/includes? (.body response) "Unable to render page") term)
+          (is (not (str/includes? (.body response) "private failure detail")) term)))
+      (let [stream (fetch "/shell/lazy/__stream" "editor")]
+        (is (= 200 (.statusCode stream)))
+        (is (not (str/includes? (.body stream) "private failure detail"))))
+      ;; Wait until the publisher has consumed every event emitted by these requests.
+      (u/log ::requests-complete :batch-complete batch-id)
+      (is (true? (deref delivered 5000 false)))
+      (is (= [::qp-core/query-handler-exception ::qp-core/query-handler-returned-nil
+              ::ds/initial-page-render-error ::ds/initial-page-render-error
+              ::ds/initial-page-render-error ::ds/initial-page-render-error
+              ::ds/stream-render-error]
+             (mapv :mulog/event-name @records)))
+      (is (= [failure nil failure failure]
+             (mapv :error (take 4 @records))))
+      (is (identical? failure (:error (last @records))))
+      (finally
+        (stop-publisher)
+        (ws/stop server)))))
 
 (deftest e2e-html-first-render-test
   (let [state (atom {:definition "A <seed>"})
@@ -1630,6 +1750,35 @@
             (let [[patch] (parse-sse-events body 1 5000)]
               (is (= "datastar-patch-elements" (:name patch)))
               (is (str/includes? (:data patch) "Updated while prefetched"))))))
+      (finally (ws/stop server)))))
+
+(deftest e2e-stream-recovers-from-render-exception-test
+  (let [failed (promise)
+        healthy? (atom false)
+        entry {:datastar/path "/recover"
+               :grain/read-models {:test/event-counters-rm 1}
+               :authorized? (constantly true)
+               :handler-fn (fn [_]
+                             {:datastar/hiccup
+                              (if @healthy?
+                                [:div#app "Recovered"]
+                                [:div (lazy-seq
+                                        (deliver failed true)
+                                        (throw (ex-info "Transient render failure" {})))])})}
+        routes (ds/routes {:query-registry {:test/counters entry} :event-pubsub *event-pubsub*})
+        server (ws/start {:http/routes routes :http/port 0 :http/join? false})
+        uri (URI/create (str "http://localhost:" (get-server-port server) "/recover/__stream"))
+        client (HttpClient/newHttpClient)]
+    (try
+      (with-open [body (.body (.send client (.build (HttpRequest/newBuilder uri))
+                                     (HttpResponse$BodyHandlers/ofInputStream)))]
+        (is (= true (deref failed 3000 false)))
+        (reset! healthy? true)
+        (pubsub/pub *event-pubsub* {:message {:event/type :test/counter-incremented}})
+        (let [frame (future (first (parse-sse-events body 1 4000)))
+              patch (deref frame 5000 nil)]
+          (is (= "datastar-patch-elements" (:name patch)))
+          (is (str/includes? (str (:data patch)) "Recovered"))))
       (finally (ws/stop server)))))
 
 ;; ====================================== ;;

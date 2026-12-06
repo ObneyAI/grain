@@ -2,6 +2,7 @@
 
 ## December 2026
 
+- Generated Datastar pages can set per-resource titles and preview tags, return a real 404 for missing resources in HTML mode, and report render exceptions through the application's μ/log publisher. [Page metadata, status and diagnostics](datastar.md#per-resource-titles-link-previews-and-http-status)
 - Datastar pages can send the first query render in the initial HTML response, so content is readable before JavaScript runs. Set `:datastar/initial-render :html` once in the shared `ds/routes` defaults. Existing routes keep the shell-first default. [First render in the page response](datastar.md#first-render-in-the-page-response)
 - Fixed Go to Definition inside Grain handler macros and for Datastar `with-signals` bindings in clojure-lsp. [Issue #30](https://github.com/ObneyAI/grain/issues/30)
 - Datastar queries can use `:datastar/event-type-filters` to skip query reruns for irrelevant events of selected types. Each branch can match tags, run a predicate over the current stream context and full event, or require both. Other subscribed types continue to trigger refreshes. [Examples and matching rules](datastar.md#refine-selected-event-types)
