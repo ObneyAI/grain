@@ -283,7 +283,9 @@ contract EventCompaction {
         -- A batch may select only domain events of the activated event type in
         -- the named tenant, older than retain_at_least at the batch's fixed
         -- cutoff. With a retention key it also preserves the newest event for
-        -- every complete composite tag value. Missing, malformed or ambiguous
+        -- every complete composite tag value. Newest means greatest append id
+        -- within the tenant, event type and key. A position named in the event
+        -- payload has no bearing on selection. Missing, malformed or ambiguous
         -- tag values make an event ineligible rather than disposable. Additional
         -- tags not named by the policy do not affect the composite key.
 
