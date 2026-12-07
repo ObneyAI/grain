@@ -35,3 +35,15 @@
    initial value. Bounds are [from,to). Operations cannot escape the callback."
   [kv-store mode f]
   (p/transact kv-store mode f))
+
+(defn tenant-provider? [cache]
+  (satisfies? p/TenantStoreProvider cache))
+
+(defn with-tenant-stores [provider tenant-ids f]
+  (p/with-tenant-stores provider tenant-ids f))
+
+(defn with-read-transactions [provider stores f]
+  (if (= 1 (count stores))
+    (let [store (first stores)]
+      (transact store :read #(f {store %})))
+    (p/with-read-transactions provider stores f)))
