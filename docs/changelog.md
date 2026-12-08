@@ -2,6 +2,7 @@
 
 ## December 2026
 
+- Upgraded to Pedestal 0.8.5 and Jetty 12.0.36. Datastar delivers the first live patch while the view stays open. [HTTP upgrade notes](packages.md#upgrading-the-http-server)
 - Datastar pages can send the first query render in the initial HTML response, so content is readable before JavaScript runs. Set `:datastar/initial-render :html` once in the shared `ds/routes` defaults. Existing routes keep the shell-first default. [First render in the page response](datastar.md#first-render-in-the-page-response)
 - Fixed Go to Definition inside Grain handler macros and for Datastar `with-signals` bindings in clojure-lsp. [Issue #30](https://github.com/ObneyAI/grain/issues/30)
 - Datastar queries can use `:datastar/event-type-filters` to skip query reruns for irrelevant events of selected types. Each branch can match tags, run a predicate over the current stream context and full event, or require both. Other subscribed types continue to trigger refreshes. [Examples and matching rules](datastar.md#refine-selected-event-types)

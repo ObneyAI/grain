@@ -7,13 +7,24 @@ For example:
 ```clojure
 obneyai/grain-core-v2
 {:git/url "https://github.com/ObneyAI/grain.git"
- :git/sha "0db2c43e0baf778f0c75b5255152d52d57676f78"
+ :git/sha "00e9889a599a1cf7bbe729ff4797225c32246480"
  :deps/root "projects/grain-core-v2"}
 ```
 
 ## grain-core-v2
 
 Core components for [event-sourced applications](core-concepts.md).
+
+### Upgrading the HTTP server
+
+Grain uses Pedestal 0.8.5 with Jetty 12.0.36. Run the server on Java 17 or
+later. Grain's CI uses Java 21. Existing `io.pedestal.http` service maps and
+interceptor configuration work with this release, with upstream deprecation
+warnings. [Pedestal's Jetty reference](https://pedestal.io/pedestal/0.8/reference/jetty.html)
+
+Pedestal's default Sawtooth router gives literal paths precedence over path
+parameters. The `_method` override applies only to POST requests and can no
+longer select GET, HEAD, or OPTIONS. [Pedestal 0.8.5 changelog](https://github.com/pedestal/pedestal/blob/0.8.5/CHANGELOG.md)
 
 ## grain-control-plane
 
