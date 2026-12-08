@@ -397,34 +397,42 @@
 ;; Query Polling   ;;
 ;; --------------- ;;
 
-(defn- read-view [query-context]
-  (let [query-registry (or (:query-registry query-context) @qp/query-registry*)
-        query-name (get-in query-context [:query :query/name])
-        {:keys [authorized? datastar/emit-signals?]} (get query-registry query-name)]
+(defn- query-entry [query-context]
+  (get (or (:query-registry query-context) @qp/query-registry*)
+       (get-in query-context [:query :query/name])))
+
+(defn- read-view [query-context entry]
+  (let [authorized? (:authorized? entry)]
     (if (and authorized? (true? (authorized? query-context)))
-      (let [result (qp/process-query query-context)]
-        (when-not (anomaly? result)
-          (when-let [hiccup (:datastar/hiccup result)]
-            {:hiccup hiccup :signals (when emit-signals? (:datastar/signals result))})))
+      (qp/process-query query-context)
       (do
         (when-not authorized?
-          (u/log ::missing-authorized-predicate :query-name query-name))
+          (u/log ::missing-authorized-predicate :query-name (get-in query-context [:query :query/name])))
         ::unauthorized))))
 
 (defn poll-and-render
-  "Single poll cycle. Returns {:event sse-event :result hiccup} if hiccup changed, nil if unchanged.
-   Diffs on :datastar/hiccup so updates are only sent when the rendered output changes."
+  "Single poll cycle. Returns a patch for changed hiccup, or nil for a skipped render."
   [query-context prev-result]
-  (let [view (read-view query-context)]
-    (if (= ::unauthorized view)
-      {:event (patch-signals {:error "Unauthorized"} {})
-       :result prev-result
-       :stop? true}
-      (when-let [hiccup (:hiccup view)]
-        (when (not= hiccup prev-result)
-          (cond-> {:event (patch-elements (render-html hiccup) {}) :result hiccup}
-            (:signals view)
-            (assoc :signals-event (patch-signals (:signals view) {}))))))))
+  (try
+    (let [entry (query-entry query-context)
+          result (read-view query-context entry)]
+      (cond
+        (= ::unauthorized result)
+        {:event (patch-signals {:error "Unauthorized"} {})
+         :result prev-result
+         :stop? true}
+
+        (anomaly? result) nil
+
+        :else
+        (when-let [hiccup (:datastar/hiccup result)]
+          (when (not= hiccup prev-result)
+            (cond-> {:event (patch-elements (render-html hiccup) {}) :result hiccup}
+              (and (:datastar/emit-signals? entry) (:datastar/signals result))
+              (assoc :signals-event (patch-signals (:datastar/signals result) {})))))))
+    (catch Exception e
+      (u/log ::stream-render-error :query-name (get-in query-context [:query :query/name]) :error e)
+      nil)))
 
 ;; ------------------------ ;;
 ;; Interceptor Factories    ;;
@@ -878,19 +886,26 @@
 (def ^:private default-datastar-url
   "https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.0-RC.7/bundles/datastar.js")
 
-(defn- initial-page-view [context query-name pedestal-context]
-  (try
-    (let [raw-query (extract-query-from-request (:request pedestal-context) query-name)
-          query-context (view-query-context context (:grain/additional-context pedestal-context) raw-query)]
-      (when-let [hiccup (:hiccup (read-view query-context))]
-        (h/raw (render-html hiccup))))
-    (catch Exception e
-      (u/log ::initial-page-render-error :query-name query-name :error e)
-      nil)))
+(defn- initial-page-result [context query-name pedestal-context]
+  (let [raw-query (extract-query-from-request (:request pedestal-context) query-name)
+        query-context (view-query-context context (:grain/additional-context pedestal-context) raw-query)]
+    (read-view query-context (query-entry query-context))))
+
+(defn- page-status [result]
+  (if (anomaly? result)
+    (case (::anom/category result)
+      ::anom/not-found 404
+      ::anom/incorrect 400
+      ::anom/forbidden 403
+      ::anom/conflict 409
+      500)
+    (let [status (:datastar/status result 200)]
+      (when-not (and (integer? status) (<= 200 status 599))
+        (throw (ex-info "Expected an integer :datastar/status between 200 and 599" {})))
+      status)))
 
 (defn- shim-page-enter
-  "Enter fn for shim-page interceptor."
-  [opts context initial-view]
+  [opts context result status]
   (let [{:keys [title stream-path body head datastar-url html-attrs stream-method action-path]
          :or {title "Grain App"
               datastar-url default-datastar-url
@@ -924,15 +939,25 @@
                                        "&" grain-connect-param "=1")))
         reserved-signals (cond-> {"__grainAction" action-path}
                            effective-stream-path (assoc ds-nonce-param nonce))
+        failed? (anomaly? result)
+        metadata (when (and (:page-meta opts) (not failed?) (not= ::unauthorized result))
+                   ((:page-meta opts) {:request (:request context) :result result}))
+        initial-view (cond
+                       failed? (case status
+                                 404 [:div#app "Page not found"]
+                                 500 [:div#app "Unable to render page"]
+                                 nil)
+                       (:datastar/hiccup result) (h/raw (render-html (:datastar/hiccup result))))
         page-html (str "<!DOCTYPE html>"
                        (h/html
                          [:html (or html-attrs {})
                           [:head
                            [:meta {:charset "UTF-8"}]
                            [:meta {:name "viewport" :content "width=device-width, initial-scale=1.0"}]
-                           [:title title]
+                           [:title (or (:title metadata) title)]
                            [:script {:type "module" :src datastar-url}]
-                           (when head (if (fn? head) (head) head))]
+                           (when head (if (fn? head) (head) head))
+                           (:head metadata)]
                            [:body (cond-> {}
                                   effective-stream-path
                                   (assoc :data-init (str "@" stream-method "('" effective-stream-path "')"))
@@ -944,18 +969,32 @@
                            (when body body)
                            (or initial-view (when effective-stream-path [:div {:id "app"}]))]]))]
     (assoc context :response
-           {:status 200
+           {:status status
             :headers {"Content-Type" "text/html; charset=UTF-8"
                       "Cache-Control" "no-store"}
             :body page-html})))
+
+(defn- page-interceptor [opts query-name initial-read]
+  {:name ::shim-page
+   :enter (fn [ctx]
+            (try
+              (let [result (when initial-read (initial-read ctx))
+                    status (page-status result)]
+                (if (#{204 205 304} status)
+                  (assoc ctx :response {:status status :headers {"Cache-Control" "no-store"}})
+                  (shim-page-enter opts ctx result status)))
+              (catch Exception e
+                (u/log ::initial-page-render-error :query-name query-name :error e)
+                ;; A failing title, head or body must not run again in the fallback.
+                (shim-page-enter (dissoc opts :page-meta :head :body :title :html-attrs)
+                                 ctx {::anom/category ::anom/fault} 500))))})
 
 (defn shim-page
   "Interceptor factory. HTML shell with Datastar JS.
    Forwards the request's query string to the stream-path URL so that
    query params (e.g. ?error=...) are available to the stream-view query."
   [opts]
-  {:name ::shim-page
-   :enter #(shim-page-enter opts % nil)})
+  (page-interceptor opts nil nil))
 
 ;; ---------------------- ;;
 ;; Command Action Handler ;;
@@ -1130,10 +1169,9 @@
                                              default-action-path)}
                            (:datastar/shim-opts defaults)
                            (:datastar/shim-opts entry))
-          page (if (= :html (:datastar/initial-render defaults))
-                 {:name ::shim-page
-                  :enter (fn [ctx] (shim-page-enter shim-opts ctx (initial-page-view context query-name ctx)))}
-                 (shim-page shim-opts))
+          page (page-interceptor shim-opts query-name
+                                 (when (= :html (:datastar/initial-render defaults))
+                                   #(initial-page-result context query-name %)))
           route-base (query-name->route-name query-name)
           read-models (:grain/read-models entry)
           event-types (when (seq read-models) (resolve-events read-models))

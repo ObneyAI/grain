@@ -47,14 +47,16 @@
                        (catch Exception e
                          (u/log ::query-handler-exception
                                 :error e
-                                :query (get-in context [:query :query/name]))
+                                :query query-name)
                          (emit-query-counter! "QueryHandlerException" query-name
                                               "anomaly" true ::anom/fault)
                          {::anom/category ::anom/fault
                           ::anom/message (format "Error executing query handler: %s" (.getMessage e))}))]
                  (if (nil? handler-result)
-                   {::anom/category ::anom/fault
-                    ::anom/message (format "Query handler returned nil: %s" query-name)}
+                   (do
+                     (u/log ::query-handler-returned-nil :query query-name)
+                     {::anom/category ::anom/fault
+                      ::anom/message (format "Query handler returned nil: %s" query-name)})
                    handler-result))
                {::anom/category ::anom/incorrect
                 ::anom/message "Invalid Query: Failed Schema Validation"

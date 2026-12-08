@@ -60,11 +60,54 @@ directly in the page after any configured shim `:body` content. A browser
 prefetch of the page can then fetch the rendered entries along with the document.
 
 The page runs the authorized query with the request's tenant, path parameters,
-and query inputs. A redirect or gate still runs first. If the query is denied
-or the render fails, the shim contains an empty target. The stream runs the
-query again on connect with the client's signals, so an edit made since the
+and query inputs. A redirect or gate still runs first. A denied query leaves
+the shell's target empty. The stream runs the query again on connect with
+the client's signals, so an edit made since the
 page was fetched appears in its first patch. Query signal patches are delivered
 on the stream.
+
+### Per-resource titles, link previews and HTTP status
+
+Set `:page-meta` in shared or per-query `:datastar/shim-opts`. It receives
+the Ring request and the full result of the authorized initial query. Its
+`:title` replaces the route title, and its `:head` adds Hiccup after the
+configured head content. Existing static heads and zero-argument head functions
+continue to work. A shell-only page receives `nil` for `:result` and can use
+the request alone. A denied or failed initial read skips the callback.
+
+```clojure
+(ds/routes context
+           {:shop/order
+            {:datastar/shim-opts
+             {:page-meta (fn [{:keys [result]}]
+                           (let [{:keys [label description]} (:query/result result)]
+                             {:title label
+                              :head (list [:meta {:property "og:title" :content label}]
+                                          [:meta {:property "og:description" :content description}])}))}}}
+           {:datastar/initial-render :html})
+```
+
+When migrating a custom route such as `/orders/:id`, enable `:html` in the
+shared route defaults if the query determines the status or preview metadata.
+This setting applies to every page in that `ds/routes` call. In `:shell` mode,
+the browser receives the document before the query runs. Its status is already
+final when the stream opens.
+
+A query that returns `{:cognitect.anomalies/category :cognitect.anomalies/not-found}`
+serves a generic 404 page in HTML mode. To supply custom missing-page copy,
+return `{:datastar/status 404 :datastar/hiccup [:main#app "Order not found"]}`.
+An empty successful result defaults to 200. Use an integer from 200 through
+599 for an explicit status. Responses with status 204, 205 or 304 have no body.
+
+A query fault or a thrown document render returns 500 with a generic message.
+The application's μ/log publisher receives one diagnostic when a handler
+returns nil or a handler or renderer throws.
+The query processor emits `query-handler-exception` or `query-handler-returned-nil`
+with the query name in `:query`. Datastar emits `initial-page-render-error` or
+`stream-render-error` with the query name in `:query-name`. For a thrown
+exception, the event carries the original throwable in `:error`.
+If a shell loads but its target stays empty, check the publisher for a handler
+or stream render failure on the subsequent `/__stream` request.
 
 ### Command route
 

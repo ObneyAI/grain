@@ -106,6 +106,9 @@ contract QueryTelemetry {
     @invariant HandlerExceptionDiagnostic
         -- A thrown handler additionally records QueryHandlerException without
         -- replacing QueryAnomaly as the terminal outcome counter.
+        -- The application's structured log identifies the registered query and
+        -- original exception once per thrown handler. A handler returning nil records
+        -- its query name and the missing return value as a diagnostic.
 }
 
 ------------------------------------------------------------

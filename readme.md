@@ -43,7 +43,7 @@ Add to your `deps.edn`:
 ```clojure
 obneyai/grain-core-v2
 {:git/url "https://github.com/ObneyAI/grain.git"
- :git/sha "0db2c43e0baf778f0c75b5255152d52d57676f78"
+ :git/sha "4fed34dff3f7c8f94043b09b1991887ed5df6b5b"
  :deps/root "projects/grain-core-v2"}
 ```
 

@@ -58,6 +58,9 @@
      :stream-path   — SSE endpoint path (e.g., \"/my-page/__stream\")
      :stream-method — \"get\" (default) or \"post\"
      :head          — extra <head> hiccup or (fn [] hiccup)
+     :page-meta     — (fn [{:keys [request result]}] {:title string :head hiccup}).
+                      Overrides the title and appends head content for this request.
+                      A shell supplies nil for result.
      :body          — extra <body> hiccup (rendered before the #app div)
      :html-attrs    — attributes for the <html> element
      :action-path    — command endpoint emitted as __grainAction (default /actions)
@@ -169,6 +172,8 @@
    (routes context {} {:datastar/initial-render :html}) includes authorized
    query content in every generated page GET. The default :shell defers the
    first query until the stream opens. This setting applies to the whole route table.
+   The :page-meta shim option receives the request and the authorized query result.
+   HTML results may include :datastar/status. A not-found anomaly returns HTTP 404.
 
    Event-driven queries inherit event types from :grain/read-models. Use
    :datastar/exclude-events to remove topics, :datastar/event-tags to filter all
