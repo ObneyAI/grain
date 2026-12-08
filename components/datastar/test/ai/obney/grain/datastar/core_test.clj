@@ -1682,14 +1682,18 @@
           body (json/write-str {:datastar {}})
           request (-> (HttpRequest/newBuilder)
                       (.uri (URI/create (str "http://localhost:" *port* "/event-counters/__stream")))
+                      (.timeout (java.time.Duration/ofSeconds 5))
                       (.header "Content-Type" "application/json")
                       (.POST (HttpRequest$BodyPublishers/ofString body))
                       .build)
-          response (.send client request (HttpResponse$BodyHandlers/ofInputStream))
-          events (parse-sse-events (.body response) 1 5000)]
-      (is (= 1 (count events)))
-      (is (= "datastar-patch-elements" (:name (first events))))
-      (is (str/includes? (:data (first events)) "elements")))))
+          response (.send client request (HttpResponse$BodyHandlers/ofInputStream))]
+      (with-open [stream (.body response)]
+        (let [reader (future (parse-sse-events stream 1 5000))
+              events (deref reader 5000 [])]
+          (is (= 200 (.statusCode response)))
+          (is (= 1 (count events)))
+          (is (= "datastar-patch-elements" (:name (first events))))
+          (is (some-> (:data (first events)) (str/includes? "elements"))))))))
 
 (deftest e2e-event-driven-rerender-on-event-test
   (let [client (HttpClient/newHttpClient)
@@ -1732,7 +1736,7 @@
     (with-redefs [sse/start-stream
                   (fn [callback ctx _heartbeat _buffer {:keys [on-client-disconnect]}]
                     (reset! disconnect #(on-client-disconnect ctx))
-                    (reset! running (future (callback output ctx) ::finished))
+                    (reset! running (future (async/<!! (callback output ctx)) ::finished))
                     ctx)]
       ((:enter (ds/stream-view context :test/event-counters opts))
        {:request {:request-method :get
@@ -1917,8 +1921,7 @@
         (let [{:keys [event-ch stream session-key]}
               (start-cleanup-test-view (cleanup-test-context ps)
                                       {:event-types #{:test/counter-incremented}})]
-          (is (thrown-with-msg? java.util.concurrent.ExecutionException #"subscription setup failed"
-                               (deref stream 1000 ::timeout)))
+          (is (= ::finished (deref stream 1000 ::timeout)))
           (is (async-protocols/closed? event-ch))
           (is (not (contains? @@#'ds/active-stream-contexts session-key)))
           (is (= [:test/counter-incremented] (mapv :topic @removed)))
