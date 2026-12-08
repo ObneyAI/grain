@@ -481,7 +481,7 @@
                                  "CROSS JOIN unnest(key_tags) tag "
                                  "WHERE split_part(tag, ':', 1) = ?)"))
         ;; Large GIN unions become expensive while deleted index entries await
-        ;; vacuum. Above 64 candidate keys, scan the remaining ID suffix instead.
+        ;; vacuum. Above 64 unresolved keys, scan the remaining ID suffix instead.
         ;; Nothing before the first candidate can be its newest event (or the
         ;; newest for any later candidate), so both paths produce the same keys.
         latest-scope (str "FROM grain.events e WHERE e.tenant_id = ? AND e.type = ? "
@@ -492,10 +492,18 @@
                  "WHERE e.tenant_id = ? AND e.type = ? AND e.time < ? "
                  (when after-id "AND e.id > ? ")
                  "ORDER BY e.id LIMIT ?), "
-                 "keys AS MATERIALIZED (SELECT DISTINCT key_tags FROM candidates), "
+                 ;; A single later event with the same complete key proves every
+                 ;; candidate for that key is superseded. Probe the next page
+                 ;; in index order before searching further for the other keys.
+                 "later_keys AS MATERIALIZED (SELECT DISTINCT k.key_tags FROM ("
+                 "SELECT tags FROM grain.events WHERE tenant_id = ? AND type = ? "
+                 "AND id > (SELECT id FROM candidates ORDER BY id DESC LIMIT 1) "
+                 "ORDER BY id LIMIT ?) e CROSS JOIN LATERAL (" key-query ") k), "
+                 "keys AS MATERIALIZED (SELECT key_tags FROM candidates "
+                 "EXCEPT SELECT key_tags FROM later_keys), "
                  "latest_input AS MATERIALIZED ("
                  "SELECT e.id, e.tags " latest-scope
-                 "AND (SELECT count(*) FROM keys) <= 64 AND "
+                 "AND (SELECT count(*) FROM keys) BETWEEN 1 AND 64 AND "
                  (string/join " AND " key-filters)
                  " UNION ALL SELECT e.id, e.tags " latest-scope
                  "AND (SELECT count(*) FROM keys) > 64), "
@@ -504,11 +512,13 @@
                  "CROSS JOIN LATERAL (" key-query ") k "
                  "JOIN keys ON keys.key_tags = k.key_tags "
                  " ORDER BY k.key_tags, e.id DESC) "
-                 "SELECT c.id, c.time, c.id < l.id AS eligible FROM candidates c "
-                 "JOIN latest l ON l.key_tags = c.key_tags ORDER BY c.id")
+                 "SELECT c.id, c.time, (p.key_tags IS NOT NULL OR c.id < l.id) AS eligible "
+                 "FROM candidates c LEFT JOIN later_keys p USING (key_tags) "
+                 "LEFT JOIN latest l USING (key_tags) ORDER BY c.id")
         params (into [sql names tenant-id (str event-type) cutoff-time]
                      (concat (when after-id [after-id])
-                             [limit tenant-id (str event-type)] tag-names
+                             [limit tenant-id (str event-type) limit names
+                              tenant-id (str event-type)] tag-names
                              [tenant-id (str event-type) names]))]
     (jdbc/execute! conn params {:builder-fn rs/as-unqualified-lower-maps})))
 

@@ -192,6 +192,29 @@
            (:eligible-event-ids
             (retention/estimate admin :postgres-test/composite-keyed *tenant-id* 10))))))
 
+(deftest keyed-compaction-requires-a-valid-later-match
+  (let [event-type :postgres-test/composite-keyed
+        now (OffsetDateTime/now ZoneOffset/UTC)
+        admin (retention/administration *event-store* {:clock (constantly now)})
+        [idle nearby distant] (repeatedly 3 uuid/v4)
+        east (uuid/v4)
+        west (uuid/v4)
+        append! (fn [node region]
+                  (append-event! event-type #{[:node node] [:region region]} {:value 1}))
+        old (with-redefs [time/now (constantly (.minusDays now 3))]
+              (mapv #(append! % east) [idle nearby distant]))
+        expected (mapv :event/id (rest old))]
+    (retention/activate! admin event-type)
+    ;; Only the nearby key has a valid successor in the next three events.
+    (append-event! event-type #{[:node idle] [:region east] [:region west]} {:value 1})
+    (append! nearby east)
+    (append! distant west)
+    (append! distant east)
+    (is (= expected (:eligible-event-ids (retention/estimate admin event-type *tenant-id* 3))))
+    (is (= (set expected) (:retention/deleted-event-ids
+                           (retention/compact! admin event-type *tenant-id* 3))))
+    (is (nil? (retention/compact! admin event-type *tenant-id* 3)))))
+
 ;; ======================== ;;
 ;; A. Lifecycle (3 tests)   ;;
 ;; ======================== ;;
