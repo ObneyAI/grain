@@ -36,9 +36,6 @@ events and ignores unrelated tags when comparing keys.
 construct instances and `es/event-definition` to inspect the declaration.
 Identical declarations can be reloaded. Omit `:history` to keep complete history.
 
-For a worked example of choosing between operations and self-contained events,
-see [Desktop layout recovery under compaction](desktop-layout-retention.md).
-
 ## Assess and activate
 
 The Postgres and SQLite v3 packages include the retention administration API.
