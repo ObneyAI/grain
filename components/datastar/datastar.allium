@@ -594,6 +594,12 @@ surface LiveViewBoundary {
         -- inputs. A denied or failed read exposes no query content. Opening the
         -- live view reads current state, including edits since the page request.
 
+    @guarantee InitialPatchOnOpenStream
+        -- When the initial render of an authorized view succeeds, the browser
+        -- receives its initial patch on the open stream without needing to
+        -- trigger a refresh or close the view. This applies to polling and
+        -- event-driven views as well as one-shot views.
+
     @guarantee RendersOnChangeOnly
         -- An open view is re-rendered on relevant change (a subscribed domain
         -- event in its tenant, a timer tick in polling mode, a changed declared

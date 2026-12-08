@@ -449,12 +449,16 @@
   (let [disconnect-ch (async/chan)]
     (sse/start-stream
      (fn [event-ch sse-ctx]
-       (try
-         (callback event-ch (assoc sse-ctx ::disconnect-ch disconnect-ch))
-         (finally
-           ;; Parsing or subscription setup may fail before a view loop's try.
-           (async/close! disconnect-ch)
-           (async/close! event-ch))))
+       ;; Pedestal starts draining the event channel after this callback returns.
+       (async/thread
+         (try
+           (callback event-ch (assoc sse-ctx ::disconnect-ch disconnect-ch))
+           (catch Exception e
+             (u/log ::stream-view-error :error e))
+           (finally
+             ;; Parsing or subscription setup may fail before a view loop's try.
+             (async/close! disconnect-ch)
+             (async/close! event-ch)))))
      pedestal-context heartbeat-delay 10
      {:on-client-disconnect (fn [_] (async/close! disconnect-ch))})))
 
