@@ -788,8 +788,12 @@
                  ", deleted " deleted ", appended after compaction " appended-after))
       (check (str event-type " had multiple live bookkeeping records")
              (> (:count before) (count (:keys before))))
-      (check (str event-type " estimate matched the applied deletion")
-             (= estimated deleted))
+      ;; The estimate runs just before compaction, so a record appended in
+      ;; between can make one more deletion than it counted: allow exactly the
+      ;; records appended since `before` was taken, and no others.
+      (check (str event-type " estimate matched the applied deletion (estimated " estimated
+                  ", appended before compaction " (- (:count at-compaction) (:count before)) ")")
+             (<= estimated deleted (+ estimated (- (:count at-compaction) (:count before)))))
       (check (str event-type " emitted a durable compaction receipt") receipt?)
       (check (str event-type " deleted exactly the non-latest records")
              (and retained-newest?
