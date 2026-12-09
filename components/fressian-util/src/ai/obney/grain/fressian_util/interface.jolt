@@ -11,12 +11,7 @@
   handlers map Jolt's native BigDecimal onto the same wire form (unscaled
   value as bigint bytes, then the scale), as JVM Fressian does."
   (:require [fress.api :as fress]
-            [fress.reader :as reader]
-            [fress.writer :as writer]
-            [fress.impl.bigint :as bigint]
-            [fress.impl.buffer :as buf]
-            [fress.impl.raw-input :as raw-input]
-            [fress.impl.raw-output :as raw-output])
+            [fress.impl.bigint :as bigint])
   (:import [java.time Instant OffsetDateTime]))
 
 (defn- write-bigdecimal [w ^java.math.BigDecimal x]
@@ -57,30 +52,17 @@
      (Instant/parse (fress/read-object rdr)))
    "bigdec" read-bigdecimal})
 
-;; fress/write and fress/read build these on every call. Built once here; they
-;; are read-only once built, so every thread can share them.
-(def ^:private write-lookup
-  (writer/build-handler-lookup (writer/normalize-handlers write-handlers) nil))
-
-(def ^:private read-lookup
-  (reader/build-lookup read-handlers nil))
-
 (defn encode
   "Fressian-encode `data` to a byte array, using grain's custom handlers
   (java.time.OffsetDateTime and java.time.Instant are supported in addition
   to the standard Clojure types)."
   ^bytes [data]
-  ;; No checksum: it only feeds a footer, which Grain never writes, so the
-  ;; bytes are those fress/write produces.
-  (let [out (buf/byte-stream)
-        w (writer/->FressianWriter out (raw-output/raw-output out {:offset 0 :checksum? false})
-                                   nil nil write-lookup)]
-    (fress/write-object w data)
-    (buf/toByteArray out)))
+  ;; No checksum: it only feeds a footer, which Grain never writes, and
+  ;; computing it was a third of the cost of an encode.
+  (fress/write data :handlers write-handlers :checksum? false))
 
 (defn decode
   "Fressian-decode a byte array produced by `encode`. Lists and sets decode as
   Clojure vectors and sets, as the JVM implementation's conversion produces."
   [^bytes bytes]
-  (fress/read-object (reader/->FressianReader bytes (raw-input/raw-input bytes 0 false)
-                                              read-lookup nil nil)))
+  (fress/read bytes :handlers read-handlers))

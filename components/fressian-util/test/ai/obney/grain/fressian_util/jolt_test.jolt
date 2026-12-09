@@ -1,7 +1,6 @@
 (ns ai.obney.grain.fressian-util.jolt-test
-  "The Jolt codec builds its handler lookups once and writes without a
-  checksum. Neither may change a byte: encode must match fress/write with the
-  same handlers, from any thread."
+  "The Jolt codec writes without a checksum, which must not change a byte:
+  encode must match fress/write with the same handlers, from any thread."
   (:require [clojure.test :refer [deftest is]]
             [ai.obney.grain.fressian-util.interface :as fressian]
             [fress.api :as fress])
@@ -22,7 +21,7 @@
            (vec (fressian/encode v)))
         (pr-str v))))
 
-(deftest shared-lookups-encode-and-decode-concurrently
+(deftest encode-and-decode-concurrently
   (let [expected (mapv #(vec (fress/write % :handlers fressian/write-handlers)) values)
         runs (doall (for [_ (range 8)]
                       (future (dotimes [_ 50]
