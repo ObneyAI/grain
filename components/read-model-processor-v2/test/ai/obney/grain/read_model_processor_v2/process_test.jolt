@@ -39,15 +39,21 @@
     (is (process/running? pid started))
     (is (not (process/running? pid (inc started))))))
 
+(def ^:private linux?
+  (string/includes? (string/lower-case (str (System/getProperty "os.name"))) "linux"))
+
 (deftest start-time-has-millisecond-precision
-  (let [children (repeatedly 4 spawn)]
+  (let [children (repeatedly 4 spawn)
+        ;; macOS keeps microseconds and the JVM truncates to the millisecond,
+        ;; so a start can read one ms below `before`. Linux (and the JDK there)
+        ;; adds 10 ms clock ticks to a boot time in whole seconds, so a start
+        ;; can read up to a second, plus a tick, below `before`.
+        slack-ms (if linux? 1010 1)]
     (try
       (doseq [{:keys [pid before after]} children]
         (let [started (process/start-ms pid)]
           (testing "falls between the wall clock just before and after the spawn"
-            ;; The kernel keeps microseconds; the JVM truncates to the
-            ;; millisecond, so the start can read one ms below `before`.
-            (is (<= (dec before) started after) (str pid " " before " " started " " after)))))
+            (is (<= (- before slack-ms) started after) (str pid " " before " " started " " after)))))
       (testing "is not rounded to the second"
         (is (some #(pos? (mod (process/start-ms (:pid %)) 1000)) children)))
       (finally (run! stop! children)))))
