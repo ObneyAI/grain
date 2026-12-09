@@ -11,7 +11,6 @@
             [next.jdbc.result-set :as rs]
             [com.brunobonacci.mulog :as u]
             [integrant.core :as ig]
-            [hikari-cp.core :as hikari]
             [cognitect.anomalies :as anom]
             [clojure.string :as string])
   (:import [java.time OffsetDateTime]
@@ -126,7 +125,7 @@
       (throw t))))
 
 (defmethod ig/halt-key! ::connection-pool [_ connection-pool]
-  (hikari/close-datasource connection-pool))
+  (datasource/close-datasource connection-pool))
 
 (defn- make-write-coordinator
   [config]
@@ -387,8 +386,9 @@
   [conn tenant-id]
   (some-> (jdbc/execute-one! conn
                              ["SELECT last_event_id FROM tenants WHERE id = ?"
-                              (str tenant-id)])
-          :tenants/last_event_id
+                              (str tenant-id)]
+                             {:builder-fn rs/as-unqualified-lower-maps})
+          :last_event_id
           UUID/fromString))
 
 (defn- with-immediate-tx
@@ -547,9 +547,10 @@
 (defn tenants
   [event-store]
   (let [pool (get-in event-store [:state ::connection-pool])
-        rows (jdbc/execute! pool ["SELECT id, last_event_id FROM tenants"])]
+        rows (jdbc/execute! pool ["SELECT id, last_event_id FROM tenants"]
+                            {:builder-fn rs/as-unqualified-lower-maps})]
     (into {}
-          (map (fn [{:tenants/keys [id last_event_id]}]
+          (map (fn [{:keys [id last_event_id]}]
                  [(UUID/fromString id)
                   {:tenant/last-event-id (some-> last_event_id UUID/fromString)}]))
           rows)))

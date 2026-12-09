@@ -1,0 +1,79 @@
+(ns ai.obney.grain.read-model-processor-v2.strings
+  "Jolt side of strings.clj. Jolt strings are indexed by code point, so the
+  UTF-16 view the key codec needs is computed explicitly: a string becomes an
+  int array of UTF-16 code units, and decoding joins surrogate pairs back into
+  code points. A Jolt string cannot hold an unpaired surrogate, so a stray one
+  in decoded input becomes U+FFFD.")
+
+(defn utf16-units
+  "s as an int array of UTF-16 code units."
+  ^ints [^String s]
+  (let [points (.toArray (.codePoints s))
+        n (alength points)
+        extra (loop [i 0 extra 0]
+                (if (= i n) extra (recur (inc i) (if (> (aget points i) 0xFFFF) (inc extra) extra))))
+        out (int-array (+ n extra))]
+    (loop [i 0 j 0]
+      (when (< i n)
+        (let [cp (aget points i)]
+          (if (> cp 0xFFFF)
+            (let [v (- cp 0x10000)]
+              (aset out j (int (+ 0xD800 (bit-shift-right v 10))))
+              (aset out (inc j) (int (+ 0xDC00 (bit-and v 0x3FF))))
+              (recur (inc i) (+ j 2)))
+            (do (aset out j (int cp))
+                (recur (inc i) (inc j)))))))
+    out))
+
+(defmacro with-utf16-units [[units s] & body]
+  `(let [~units (utf16-units ~s)] ~@body))
+
+(defmacro utf16-count [units]
+  `(alength ~(vary-meta units assoc :tag 'ints)))
+
+(defmacro utf16-at [units i]
+  `(aget ~(vary-meta units assoc :tag 'ints) ~i))
+
+(defn- high-surrogate? [unit] (<= 0xD800 unit 0xDBFF))
+(defn- low-surrogate? [unit] (<= 0xDC00 unit 0xDFFF))
+
+(definterface IUtf16Builder
+  (append [unit])
+  (build []))
+
+(deftype Utf16Builder [^StringBuilder sb ^:unsynchronized-mutable pending]
+  IUtf16Builder
+  (append [this unit]
+    (let [unit (int unit)]
+      (if pending
+        (let [high pending]
+          (set! pending nil)
+          (if (low-surrogate? unit)
+            (.appendCodePoint sb (+ 0x10000 (bit-shift-left (- high 0xD800) 10) (- unit 0xDC00)))
+            (do (.appendCodePoint sb 0xFFFD) (.append this unit))))
+        (cond (high-surrogate? unit) (set! pending unit)
+              (low-surrogate? unit) (.appendCodePoint sb 0xFFFD)
+              :else (.appendCodePoint sb unit))))
+    this)
+  (build [_]
+    (when pending (.appendCodePoint sb 0xFFFD) (set! pending nil))
+    (.toString sb)))
+
+(defmacro utf16-builder []
+  `(Utf16Builder. (StringBuilder.) nil))
+
+(defmacro append-utf16! [builder unit]
+  `(.append ~(vary-meta builder assoc :tag `Utf16Builder) ~unit))
+
+(defmacro utf16-builder-string [builder]
+  `(.build ~(vary-meta builder assoc :tag `Utf16Builder)))
+
+(defn code-points->string
+  "The string of count code points of points from offset."
+  [^ints points offset count]
+  (let [sb (StringBuilder.)]
+    (dotimes [i count] (.appendCodePoint sb (aget points (+ offset i))))
+    (.toString sb)))
+
+(defmacro code-points-string [points offset count]
+  `(code-points->string ~points (int ~offset) (int ~count)))

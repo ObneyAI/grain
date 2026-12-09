@@ -134,7 +134,7 @@ Start a new Grain application with [grain-starter](https://github.com/ObneyAI/gr
 
 ### More Information
 
-- **Docs**: [Core Concepts](docs/core-concepts.md) | [Event Definitions and Retention](docs/event-definitions-and-retention.md) | [Event Model](docs/event-model.md) | [Allium Specs](docs/allium-specs.md) | [Distributed Coordination](docs/distributed-coordination.md) | [Datastar](docs/datastar.md) | [Datastar UI](docs/datastar-ui.md) | [Code Agent Tools](docs/code-agent-tools.md) | [Packages](docs/packages.md)
+- **Docs**: [Core Concepts](docs/core-concepts.md) | [Event Definitions and Retention](docs/event-definitions-and-retention.md) | [Event Model](docs/event-model.md) | [Allium Specs](docs/allium-specs.md) | [Distributed Coordination](docs/distributed-coordination.md) | [Datastar](docs/datastar.md) | [Datastar UI](docs/datastar-ui.md) | [Code Agent Tools](docs/code-agent-tools.md) | [Packages](docs/packages.md) | [Running on Jolt](docs/jolt.md)
 - **Examples**: `bases/example-base`, `components/example-service`, `development/src/example_app_demo.clj`
 - **Talks**: [*Building Simple Systems in the World of Natural Language Programming*](https://youtu.be/YKFxDDtfJVI?si=RJOkPD156OHZFSX9) (Clojure/Conj 2026) | [*Agentic Workflows with Grain*](https://www.youtube.com/watch?v=hvchFTa5z0I) (Scicloj #11, Sep 2025) | [*Practicing Grain*](https://www.youtube.com/watch?v=IUzXfvOH2t0) (Scicloj #12, Oct 2025)
 - **Interview**: [*Why Lisp Thrives In The Age Of AI*](https://youtu.be/WhXPEmdNRpA?si=ZhZfyWeOCEFxnzt1) (Developer Voices, Nov 2026)

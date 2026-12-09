@@ -1,0 +1,66 @@
+(ns ai.obney.grain.fressian-util.interface
+  "Jolt implementation of Grain's Fressian codec.
+
+  The JVM implementation (interface.clj) drives org.fressian's Java classes,
+  which Jolt does not have. This one writes through jolt-fressian, a
+  from-scratch Fressian implementation that is wire-compatible with the JVM's,
+  and registers the same grain/odt and grain/instant tags, so bytes written by
+  either runtime decode on the other.
+
+  jolt-fressian reads and writes Fressian's bigdec as its own record; these
+  handlers map Jolt's native BigDecimal onto the same wire form (unscaled
+  value as bigint bytes, then the scale), as JVM Fressian does."
+  (:require [fress.api :as fress]
+            [fress.impl.bigint :as bigint])
+  (:import [java.time Instant OffsetDateTime]))
+
+(defn- write-bigdecimal [w ^java.math.BigDecimal x]
+  (fress/write-tag w "bigdec" 2)
+  (fress/write-object w (bigint/bigint->bytes (bigint (.unscaledValue x))))
+  (fress/write-object w (long (.scale x))))
+
+(defn- read-bigdecimal [rdr _tag _component-count]
+  (let [unscaled (bigint/bytes->bigint (fress/read-object rdr))
+        scale (fress/read-object rdr)]
+    (bigdec (str unscaled "E" (- scale)))))
+
+(def write-handlers
+  "Fressian write handlers extending the standard ones with
+  java.time.OffsetDateTime and java.time.Instant. Suitable to pass as the
+  `:handlers` option to `fress.api/write`."
+  {OffsetDateTime
+   {"grain/odt"
+    (fn [w odt]
+      (fress/write-tag w "grain/odt" 1)
+      (fress/write-object w (.toString ^OffsetDateTime odt)))}
+   Instant
+   {"grain/instant"
+    (fn [w inst]
+      (fress/write-tag w "grain/instant" 1)
+      (fress/write-object w (.toString ^Instant inst)))}
+   java.math.BigDecimal
+   {"bigdec" write-bigdecimal}})
+
+(def read-handlers
+  "Fressian read handlers for the java.time tags emitted by `write-handlers`.
+  Suitable to pass as the `:handlers` option to `fress.api/read`."
+  {"grain/odt"
+   (fn [rdr _tag _component-count]
+     (OffsetDateTime/parse (fress/read-object rdr)))
+   "grain/instant"
+   (fn [rdr _tag _component-count]
+     (Instant/parse (fress/read-object rdr)))
+   "bigdec" read-bigdecimal})
+
+(defn encode
+  "Fressian-encode `data` to a byte array, using grain's custom handlers
+  (java.time.OffsetDateTime and java.time.Instant are supported in addition
+  to the standard Clojure types)."
+  ^bytes [data]
+  (fress/write data :handlers write-handlers))
+
+(defn decode
+  "Fressian-decode a byte array produced by `encode`. Lists and sets decode as
+  Clojure vectors and sets, as the JVM implementation's conversion produces."
+  [^bytes bytes]
+  (fress/read bytes :handlers read-handlers))

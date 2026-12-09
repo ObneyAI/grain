@@ -1,0 +1,111 @@
+(ns ai.obney.grain.kv-store-lmdb.lmdb
+  "liblmdb bound through jolt.ffi: the slice of the LMDB C API the Jolt store
+  uses, with lmdbjava's error reporting reduced to ex-info."
+  (:require [jolt.ffi :as ffi]))
+
+;; --- constants (lmdb.h) ------------------------------------------------------
+
+(def MDB_NOTLS 0x200000)
+(def MDB_RDONLY 0x20000)
+(def MDB_CREATE 0x40000)
+
+(def MDB_FIRST 0)
+(def MDB_LAST 6)
+(def MDB_NEXT 8)
+(def MDB_PREV 12)
+(def MDB_SET_RANGE 17)
+
+(def MDB_NOTFOUND -30798)
+(def MDB_MAP_FULL -30792)
+(def MDB_READERS_FULL -30790)
+
+;; --- functions ---------------------------------------------------------------
+
+(ffi/defcfn mdb-strerror "mdb_strerror" [:int] :string)
+(ffi/defcfn mdb-env-create "mdb_env_create" [:pointer] :int)
+(ffi/defcfn mdb-env-set-mapsize "mdb_env_set_mapsize" [:pointer :size_t] :int)
+(ffi/defcfn mdb-env-set-maxreaders "mdb_env_set_maxreaders" [:pointer :uint] :int)
+(ffi/defcfn mdb-env-set-maxdbs "mdb_env_set_maxdbs" [:pointer :uint] :int)
+(ffi/defcfn mdb-env-open* "mdb_env_open" [:pointer :pointer :uint :uint] :int :blocking)
+(ffi/defcfn mdb-env-close "mdb_env_close" [:pointer] :void :blocking)
+(ffi/defcfn mdb-env-get-maxkeysize "mdb_env_get_maxkeysize" [:pointer] :int)
+(ffi/defcfn mdb-env-info "mdb_env_info" [:pointer :pointer] :int)
+(ffi/defcfn mdb-env-stat "mdb_env_stat" [:pointer :pointer] :int)
+(ffi/defcfn mdb-reader-check "mdb_reader_check" [:pointer :pointer] :int)
+(ffi/defcfn mdb-txn-begin "mdb_txn_begin" [:pointer :pointer :uint :pointer] :int :blocking)
+(ffi/defcfn mdb-txn-id "mdb_txn_id" [:pointer] :size_t)
+(ffi/defcfn mdb-txn-commit "mdb_txn_commit" [:pointer] :int :blocking)
+(ffi/defcfn mdb-txn-abort "mdb_txn_abort" [:pointer] :void)
+(ffi/defcfn mdb-dbi-open "mdb_dbi_open" [:pointer :string :uint :pointer] :int)
+(ffi/defcfn mdb-dbi-close "mdb_dbi_close" [:pointer :uint] :void)
+(ffi/defcfn mdb-get "mdb_get" [:pointer :uint :pointer :pointer] :int)
+(ffi/defcfn mdb-put "mdb_put" [:pointer :uint :pointer :pointer :uint] :int)
+(ffi/defcfn mdb-del "mdb_del" [:pointer :uint :pointer :pointer] :int)
+(ffi/defcfn mdb-cursor-open "mdb_cursor_open" [:pointer :uint :pointer] :int)
+(ffi/defcfn mdb-cursor-close "mdb_cursor_close" [:pointer] :void)
+(ffi/defcfn mdb-cursor-get "mdb_cursor_get" [:pointer :pointer :pointer :int] :int)
+
+;; mdb_env_open may wait on the lock file, so it is :blocking, and a blocking
+;; call takes its path as a pointer the collector cannot move.
+(defn mdb-env-open [env ^String path flags mode]
+  (ffi/with-c-string [p path]
+    (mdb-env-open* env p flags mode)))
+
+;; --- errors ------------------------------------------------------------------
+
+(def ^:private error-kinds
+  {MDB_MAP_FULL :map-full
+   MDB_READERS_FULL :readers-full})
+
+(defn error
+  "An ex-info for LMDB return code rc from operation op. ex-data carries the
+  code as :lmdb/rc and, for the conditions callers recover from, a
+  :kv-store/error keyword (:map-full, :readers-full)."
+  [op rc]
+  (ex-info (str op ": " (mdb-strerror rc))
+           (cond-> {:lmdb/rc rc :lmdb/op op}
+             (error-kinds rc) (assoc :kv-store/error (error-kinds rc)))))
+
+(defn check!
+  "Throws unless rc is MDB_SUCCESS."
+  [op rc]
+  (when-not (zero? rc) (throw (error op rc)))
+  rc)
+
+;; --- MDB_val -----------------------------------------------------------------
+;; struct MDB_val { size_t mv_size; void *mv_data; }
+
+(def ^:private size-t (ffi/sizeof :size_t))
+(def val-bytes (+ size-t (ffi/sizeof :pointer)))
+
+(defn set-val!
+  "Point the MDB_val at val-ptr to n bytes at data."
+  [val-ptr data n]
+  (ffi/write val-ptr :size_t n 0)
+  (ffi/write val-ptr :pointer data size-t)
+  val-ptr)
+
+(defn val-bytes-copy
+  "Copy the bytes an MDB_val describes into a fresh byte array."
+  ^bytes [val-ptr]
+  (let [n (ffi/read val-ptr :size_t 0)]
+    (if (zero? n)
+      (byte-array 0)
+      (ffi/read-array (ffi/read val-ptr :pointer size-t) n))))
+
+;; --- env info ------------------------------------------------------------------
+;; struct MDB_envinfo { void *me_mapaddr; size_t me_mapsize; size_t me_last_pgno;
+;;                      size_t me_last_txnid; unsigned me_maxreaders; unsigned me_numreaders; }
+;; struct MDB_stat { unsigned ms_psize; ... }
+
+(defn env-info [env]
+  (ffi/with-alloc [info 64]
+    (check! "mdb_env_info" (mdb-env-info env info))
+    {:map-size (ffi/read info :size_t size-t)
+     :last-page-number (ffi/read info :size_t (* 2 size-t))
+     :last-transaction-id (ffi/read info :size_t (* 3 size-t))}))
+
+(defn page-size [env]
+  (ffi/with-alloc [stat 64]
+    (check! "mdb_env_stat" (mdb-env-stat env stat))
+    (ffi/read stat :uint 0)))

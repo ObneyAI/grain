@@ -3,6 +3,7 @@
             [ai.obney.grain.read-model-processor-v2.interface-test :as fixture]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.read-model-processor-v2.core :as core]
+            [ai.obney.grain.read-model-processor-v2.process :as process]
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
@@ -340,7 +341,7 @@
   [f]
   (let [parent (.get (.parent (java.lang.ProcessHandle/current)))]
     (with-redefs-fn {(cv 'deferred-self) (delay {:pid (.pid ^java.lang.ProcessHandle parent)
-                                                 :started (@(cv 'deferred-start-ms) parent)})
+                                                 :started (process/start-ms (.pid ^java.lang.ProcessHandle parent))})
                      (cv 'deferred-owners*) (atom {})}
       f)))
 

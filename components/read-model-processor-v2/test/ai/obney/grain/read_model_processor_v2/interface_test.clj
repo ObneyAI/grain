@@ -1627,8 +1627,9 @@
                            x (reduce (fn [x _] (+ (* 256 x) (bit-and 255 (.get in)))) 0N (range n))]
                        (long (cond (= tag 32) 0
                                    (> tag 32) x
-                                   :else (- (- (.pow (biginteger 256) (int n)) 1 x)))))
-      (= tag 48) (UUID. (.getLong in) (.getLong in))
+                                   :else (- (- (reduce *' 1N (repeat n 256)) 1 x)))))
+      ;; Bound in order: Jolt evaluates constructor arguments right to left.
+      (= tag 48) (let [msb (.getLong in) lsb (.getLong in)] (UUID. msb lsb))
       (<= 56 tag 58) (keyword (fold-key-read-ordered-string! in (- tag 56)))
       (= tag 64) (loop [out []]
                    (.mark in)

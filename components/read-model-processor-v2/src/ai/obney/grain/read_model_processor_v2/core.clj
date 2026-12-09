@@ -3,6 +3,8 @@
   (:require [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.fressian-util.interface :as codec]
             [ai.obney.grain.kv-store.interface :as kv]
+            [ai.obney.grain.read-model-processor-v2.process :as process]
+            [ai.obney.grain.read-model-processor-v2.strings :as strings]
             [ai.obney.grain.read-model-processor-v2.core.keyed :as-alias keyed]
             [ai.obney.grain.read-model-processor-v2.telemetry :as telemetry]
             [ai.obney.grain.read-model-processor-v2.core.read-query :as-alias read-query]
@@ -734,10 +736,11 @@
 
 (defn- key-write-string!
   [^KeyOut out ^String s ^long start ^long tag]
-  (let [n (.length s)]
+  (strings/with-utf16-units [s s]
+  (let [n (strings/utf16-count s)]
     (if (= start n)
       (do (.writeByte out tag) (.writeByte out 0) (.writeByte out 0))
-      (let [first-unit (long (int (.charAt s start)))
+      (let [first-unit (long (strings/utf16-at s start))
             narrow? (cond
                       (< first-unit 2)
                       (do (.writeByte out tag) (.writeByte out 0) (.writeByte out 1) (.writeByte out first-unit)
@@ -752,7 +755,7 @@
                           false))]
         (loop [i (inc start) narrow? narrow?]
           (if (< i n)
-            (let [unit (long (int (.charAt s i)))]
+            (let [unit (long (strings/utf16-at s i))]
               (if narrow?
                 (cond
                   (< unit 3) (do (.writeByte out 1) (.writeByte out unit) (recur (inc i) true))
@@ -764,7 +767,7 @@
                   :else (do (.writeShort out unit) (recur (inc i) false)))))
             (if narrow?
               (.writeByte out 0)
-              (do (.writeByte out 0) (.writeByte out 0)))))))))
+              (do (.writeByte out 0) (.writeByte out 0))))))))))
 
 (defn- key-write-integer! [^KeyOut out ^long v]
   (if (zero? v)
@@ -810,10 +813,10 @@
   (cond
     (nil? value) (.writeByte out tag-nil)
     (boolean? value) (.writeByte out (if value tag-true tag-false))
-    (string? value) (let [^String value value]
+    (string? value) (strings/with-utf16-units [value value]
                       (.writeByte out tag-string)
-                      (dotimes [i (.length value)]
-                        (let [unit (int (.charAt value i))
+                      (dotimes [i (strings/utf16-count value)]
+                        (let [unit (strings/utf16-at value i)
                               hi (bit-shift-right unit 8)
                               lo (bit-and 255 unit)]
                           (.writeByte out hi)
@@ -855,19 +858,19 @@
   (throw (ex-info "Invalid ordered key encoding" {:type :grain.read-model/invalid-cache})))
 
 (defn- member-string!
-  [^bytes a ^longs pos mask tag-offset ^StringBuilder out]
+  [^bytes a ^longs pos mask tag-offset out]
   (let [mask (long mask)
         tag-offset (long tag-offset)]
     (loop [narrow? (case tag-offset
                      0 false
                      1 (let [unit (member-byte a pos mask)]
                          (when (< unit 2) (invalid-member!))
-                         (when out (.append out (char unit)))
+                         (when out (strings/append-utf16! out unit))
                          true)
                      2 (let [hi (member-byte a pos mask)
                              lo (member-byte a pos mask)]
                          (when (zero? hi) (invalid-member!))
-                         (when out (.append out (char (bit-or (bit-shift-left hi 8) lo))))
+                         (when out (strings/append-utf16! out (bit-or (bit-shift-left hi 8) lo)))
                          false)
                      (invalid-member!))]
       (let [b (member-byte a pos mask)]
@@ -876,14 +879,14 @@
             (zero? b) nil
             (= b 1) (let [unit (member-byte a pos mask)]
                       (when (> unit 2) (invalid-member!))
-                      (when out (.append out (char unit)))
+                      (when out (strings/append-utf16! out unit))
                       (recur true))
             (= b 255) (let [hi (member-byte a pos mask)
                             lo (member-byte a pos mask)]
                         (when (zero? hi) (invalid-member!))
-                        (when out (.append out (char (bit-or (bit-shift-left hi 8) lo))))
+                        (when out (strings/append-utf16! out (bit-or (bit-shift-left hi 8) lo)))
                         (recur false))
-            :else (do (when out (.append out (char (inc b))))
+            :else (do (when out (strings/append-utf16! out (inc b)))
                       (recur true)))
           (if (zero? b)
             (let [escaped (member-byte a pos mask)]
@@ -891,12 +894,12 @@
                 (zero? escaped) nil
                 (= escaped 1) (let [unit (member-byte a pos mask)]
                                 (when (> unit 1) (invalid-member!))
-                                (when out (.append out (char unit)))
+                                (when out (strings/append-utf16! out unit))
                                 (recur false))
-                :else (do (when out (.append out (char escaped)))
+                :else (do (when out (strings/append-utf16! out escaped))
                           (recur true))))
             (let [lo (member-byte a pos mask)]
-              (when out (.append out (char (bit-or (bit-shift-left b 8) lo))))
+              (when out (strings/append-utf16! out (bit-or (bit-shift-left b 8) lo)))
               (recur false))))))))
 
 (defn- member-read!
@@ -909,9 +912,9 @@
       (= tag tag-true) true
 
       (and (>= tag tag-string) (<= tag tag-string-last))
-      (let [out (when build? (StringBuilder.))]
+      (let [out (when build? (strings/utf16-builder))]
         (member-string! a pos mask (- tag tag-string) out)
-        (when out (.toString out)))
+        (when out (strings/utf16-builder-string out)))
 
       (and (>= tag tag-integer-min) (<= tag tag-integer-max))
       (let [byte-count (Math/abs (- tag tag-integer))
@@ -933,9 +936,9 @@
         (when build? (UUID. hi lo)))
 
       (and (>= tag tag-keyword) (<= tag tag-keyword-last))
-      (let [out (when build? (StringBuilder.))]
+      (let [out (when build? (strings/utf16-builder))]
         (member-string! a pos mask (- tag tag-keyword) out)
-        (when out (keyword (.toString out))))
+        (when out (keyword (strings/utf16-builder-string out))))
 
       (= tag tag-vector)
       (loop [out (when build? (transient []))]
@@ -2358,13 +2361,13 @@
 (defn- text-search-terms [^String text]
   (let [^ints points (.toArray (.codePoints text))
         n (alength points)
-        grams (reduce (fn [terms i] (update terms [:gram (String. points (int i) 3)] (fnil conj []) i))
+        grams (reduce (fn [terms i] (update terms [:gram (strings/code-points-string points (int i) 3)] (fnil conj []) i))
                       {}
                       (range (max 0 (- n 2))))
         terms (reduce (fn [terms width]
                         (assoc terms
-                               [:prefix (String. points 0 (int width))] [0]
-                               [:suffix (String. points (int (- n width)) (int width))] [(- n width)]))
+                               [:prefix (strings/code-points-string points 0 (int width))] [0]
+                               [:suffix (strings/code-points-string points (int (- n width)) (int width))] [(- n width)]))
                       grams
                       (range 1 (inc (min 2 n))))]
     (into {} (for [[term positions] terms]
@@ -2492,7 +2495,7 @@
   (let [n (alength points)]
     (if (< n 3)
       [[[mode query] 0]]
-      (mapv (fn [offset] [[:gram (String. points (int offset) 3)] offset])
+      (mapv (fn [offset] [[:gram (strings/code-points-string points (int offset) 3)] offset])
             (distinct (concat (range 0 (- n 2) 3) [(- n 3)]))))))
 
 (defn text-search-search-keys [tx b searches {:keys [index query mode] :or {mode :contains} :as options} observe]
@@ -3192,14 +3195,8 @@
 (defn- deferred-slot [identity kind]
   (key-join deferred-marker-prefix (namespace-digest identity) (byte-array [kind])))
 
-(defn- deferred-start-ms [^java.lang.ProcessHandle h]
-  (some-> ^java.util.Optional (.startInstant (.info h))
-          (.orElse nil)
-          (#(.toEpochMilli ^java.time.Instant %))))
-
 (def ^:private deferred-self
-  (delay (let [h (java.lang.ProcessHandle/current)]
-           {:pid (.pid h) :started (deferred-start-ms h)})))
+  (delay (process/self)))
 
 (def ^:private deferred-owners* (atom {}))
 
@@ -3224,10 +3221,7 @@
    (boolean (and build (= build (get @deferred-owners* (deferred-owner-key ctx identity)))))))
 
 (defn- same-running-process? [pid started]
-  (let [^java.util.Optional handle (java.lang.ProcessHandle/of (long pid))]
-    (and (.isPresent handle)
-         (let [^java.lang.ProcessHandle process (.get handle)]
-           (and (.isAlive process) (= started (deferred-start-ms process)))))))
+  (process/running? pid started))
 
 (defn- deferred-live? [ctx identity {:keys [pid started at build]} lease-ms]
   (boolean
@@ -3947,7 +3941,9 @@
 
 (defn- keyed-apply-batch!
   ([ctx name d b validate-state! validate-result! events]
-   (keyed-apply-batch! ctx name d b validate-state! validate-result! events nil))
+   ;; Through the var, as a JVM self-call is: tests observe the 8-argument
+   ;; call by redefining the var, and Jolt would otherwise call it directly.
+   (#'keyed-apply-batch! ctx name d b validate-state! validate-result! events nil))
   ([ctx name d b validate-state! validate-result! events through]
    (keyed-write-batch! ctx name d b validate-state! validate-result! events through
                        (prepare-batch-outside-write ctx name d b validate-state! validate-result! events))))
@@ -4050,6 +4046,8 @@
     (cond
       (nil? t) false
       (= "org.lmdbjava.Env$MapFullException" (.getName (class t))) true
+      ;; The Jolt LMDB store reports LMDB conditions as ex-data.
+      (= :map-full (:kv-store/error (ex-data t))) true
       :else (recur (.getCause ^Throwable t)))))
 
 (defn- keyed-apply-with-backoff!
@@ -4596,7 +4594,7 @@
         (let [field (sort-data-field (:indexes d) index)
               fields (mapv #(sort-data-field (:indexes d) %) indexes)
               ^java.util.Comparator comparator (sort-data-comparator field (= direction :desc) (some? sort-value))
-              worst-first (java.util.PriorityQueue. 11 (.reversed comparator))
+              worst-first (java.util.PriorityQueue. 11 (java.util.Collections/reverseOrder comparator))
               wanted (long (min Long/MAX_VALUE (*' page limit)))
               ^longs counts (long-array 2)
               read-count-slot 0
@@ -5521,8 +5519,8 @@
         (let [^ints points (.toArray (.codePoints ^String text))]
           (doseq [split (range 1 (alength points))
                   :when (= ascii-space (aget points (dec split)))
-                  :let [root-text (String. points 0 (int (dec split)))
-                        related-text (String. points (int split) (int (- (alength points) split)))
+                  :let [root-text (strings/code-points-string points 0 (int (dec split)))
+                        related-text (strings/code-points-string points (int split) (int (- (alength points) split)))
                         related-hits (root-ids-of-groups (search related related-text :prefix))]
                   :when (seq related-hits)
                   id (search root root-text :suffix)

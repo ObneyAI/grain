@@ -1,0 +1,42 @@
+(ns ai.obney.grain.read-model-processor-v2.process
+  "Jolt side of process.clj. Jolt's ProcessHandle has no info(), so a
+  process's start time comes from ps(1) (lstart, in UTC, to the second). Start
+  times are compared only with others computed here, so the coarser
+  resolution identifies a process as well as the JVM's does."
+  (:require [clojure.java.shell :as shell]
+            [clojure.string :as string]))
+
+(def ^:private months
+  {"Jan" 1 "Feb" 2 "Mar" 3 "Apr" 4 "May" 5 "Jun" 6
+   "Jul" 7 "Aug" 8 "Sep" 9 "Oct" 10 "Nov" 11 "Dec" 12})
+
+(defn- days-from-civil
+  "Days since 1970-01-01 for a proleptic Gregorian date."
+  [y m d]
+  (let [y (if (<= m 2) (dec y) y)
+        era (quot (if (neg? y) (- y 399) y) 400)
+        yoe (- y (* era 400))
+        doy (+ (quot (+ (* 153 (+ m (if (> m 2) -3 9))) 2) 5) (dec d))
+        doe (+ (* yoe 365) (quot yoe 4) (- (quot yoe 100)) doy)]
+    (+ (* era 146097) doe -719468)))
+
+(defn start-ms
+  "Process pid's start time in epoch milliseconds (to the second), or nil."
+  [pid]
+  (let [{:keys [exit out]} (shell/sh "ps" "-o" "lstart=" "-p" (str pid)
+                                     :env {"TZ" "UTC" "LC_ALL" "C" "PATH" "/bin:/usr/bin"})
+        [_ month day clock year] (string/split (string/trim (str out)) #"\s+")]
+    (when (and (zero? exit) (months month))
+      (let [[h m s] (map parse-long (string/split clock #":"))]
+        (* 1000 (+ (* 86400 (days-from-civil (parse-long year) (months month) (parse-long day)))
+                   (* 3600 h) (* 60 m) s))))))
+
+(defn self []
+  (let [pid (.pid (java.lang.ProcessHandle/current))]
+    {:pid pid :started (start-ms pid)}))
+
+(defn running? [pid started]
+  (let [handle (java.lang.ProcessHandle/of (long pid))]
+    (boolean (and (.isPresent handle)
+                  (.isAlive (.get handle))
+                  (= started (start-ms pid))))))

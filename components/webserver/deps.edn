@@ -3,5 +3,25 @@
         io.pedestal/pedestal.jetty {:mvn/version "0.7.1"}
         org.clojure/data.json {:mvn/version "2.5.1"}
         integrant/integrant {:mvn/version "0.13.1"}}
+
+ ;; On Jolt, Pedestal's Java telemetry classes are supplied by this namespace,
+ ;; loaded the first time Pedestal reaches for one of them.
+ :jolt/provides {ai.obney.grain.webserver.jolt.pedestal-host
+                 ["com.codahale.metrics.MetricRegistry"
+                  "com.codahale.metrics.jmx.JmxReporter"
+                  "com.codahale.metrics.Slf4jReporter"
+                  "io.opentracing.log.Fields"
+                  "io.opentracing.util.GlobalTracer"
+                  "io.opentelemetry.api.GlobalOpenTelemetry"
+                  "io.opentelemetry.api.OpenTelemetry"
+                  "io.opentelemetry.context.Context"
+                  "io.opentelemetry.api.common.Attributes"
+                  "io.opentelemetry.api.common.AttributeKey"
+                  "io.opentelemetry.api.trace.SpanKind"
+                  "io.opentelemetry.api.trace.StatusCode"
+                  "org.slf4j.LoggerFactory"
+                  "org.slf4j.MDC"
+                  "com.fasterxml.jackson.core.util.ByteArrayBuilder"]}
+
  :aliases {:test {:extra-paths ["test"]
                   :extra-deps {}}}}

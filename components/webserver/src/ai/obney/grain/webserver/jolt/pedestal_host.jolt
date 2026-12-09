@@ -1,0 +1,94 @@
+(ns ai.obney.grain.webserver.jolt.pedestal-host
+  "Host shims that let Pedestal 0.7 load and run on Jolt."
+  (:require [jolt.host :as host]))
+
+(defn- noop-object []
+  (host/tagged-table :grain.jolt/otel-noop))
+
+(def ^:private noop (noop-object))
+
+(defn- self [this & _] this)
+(defn- nothing [& _] nil)
+
+(__register-class-methods! :grain.jolt/otel-noop
+  (merge
+   (zipmap ["inDomain" "build" "start" "outputTo" "convertRatesTo" "convertDurationsTo"
+            "getTracer" "spanBuilder" "setAllAttributes" "setParent" "setSpanKind" "setNoParent"
+            "startSpan" "setAttribute" "setStatus" "recordException" "updateName" "with"
+            "makeCurrent" "counterBuilder" "gaugeBuilder" "histogramBuilder" "setDescription"
+            "setUnit" "ofLongs" "ofDoubles" "put"]
+           (repeat self))
+   (zipmap ["end" "close" "add" "record" "stop" "report"] (repeat nothing))
+   {"buildWithCallback" (fn [_ _] noop)}))
+
+(System/setProperty "io.pedestal.log.defaultMetricsRecorder" "nil")
+(System/setProperty "io.pedestal.log.defaultTracer" "nil")
+
+(__register-class-ctor! "com.codahale.metrics.MetricRegistry" (fn [] noop))
+(doseq [c ["com.codahale.metrics.jmx.JmxReporter" "com.codahale.metrics.Slf4jReporter"]]
+  (__register-class-statics! c {"forRegistry" (fn [_] noop)}))
+
+(__register-class-statics! "io.opentracing.log.Fields"
+  {"EVENT" "event" "MESSAGE" "message" "ERROR_KIND" "error.kind"
+   "ERROR_OBJECT" "error.object" "STACK" "stack"})
+(__register-class-statics! "io.opentracing.util.GlobalTracer"
+  {"get" (fn [] nil) "isRegistered" (fn [] false) "registerIfAbsent" (fn [_] false)})
+
+(__register-class-statics! "io.opentelemetry.api.GlobalOpenTelemetry"
+  {"getMeter" (fn [_] noop) "getTracer" (fn [_] nil)})
+(__register-class-statics! "io.opentelemetry.api.OpenTelemetry" {"noop" (fn [] noop)})
+(__register-class-statics! "io.opentelemetry.context.Context" {"current" (fn [] noop) "root" (fn [] noop)})
+(__register-class-statics! "io.opentelemetry.api.common.Attributes"
+  {"builder" (fn [] noop) "empty" (fn [] noop)})
+(__register-class-statics! "io.opentelemetry.api.common.AttributeKey"
+  (zipmap ["stringKey" "booleanKey" "longKey" "doubleKey"] (repeat identity)))
+(__register-class-statics! "io.opentelemetry.api.trace.SpanKind"
+  {"INTERNAL" :internal "SERVER" :server "CLIENT" :client "PRODUCER" :producer "CONSUMER" :consumer})
+(__register-class-statics! "io.opentelemetry.api.trace.StatusCode"
+  {"OK" :ok "ERROR" :error "UNSET" :unset})
+
+;; SLF4J: io.pedestal.log extends its LoggerSource protocol to org.slf4j.Logger,
+;; so a logger that reports that class gets Pedestal's own implementation.
+(def ^:private levels {"TRACE" 0 "DEBUG" 1 "INFO" 2 "WARN" 3 "ERROR" 4})
+
+(def ^:private threshold
+  (get levels (some-> (or (System/getenv "GRAIN_LOG_LEVEL") "INFO") clojure.string/upper-case) 2))
+
+(defn- enabled? [level] (>= (levels level) threshold))
+
+(defn- emit [self level msg & [throwable]]
+  (when (enabled? level)
+    (binding [*out* *err*]
+      (println level (host/ref-get self :name) msg)
+      (when throwable (println (str throwable)))))
+  nil)
+
+(defn- logger [logger-name]
+  (-> (host/tagged-table :grain.jolt/slf4j-logger)
+      (host/ref-put! :name (str logger-name))))
+
+(__register-class-methods! :grain.jolt/slf4j-logger
+  (merge
+   (into {} (for [[method level] {"isTraceEnabled" "TRACE" "isDebugEnabled" "DEBUG"
+                                  "isInfoEnabled" "INFO" "isWarnEnabled" "WARN" "isErrorEnabled" "ERROR"}]
+              [method (fn [_] (enabled? level))]))
+   (into {} (for [[method level] {"trace" "TRACE" "debug" "DEBUG" "info" "INFO" "warn" "WARN" "error" "ERROR"}]
+              [method (fn ([self msg] (emit self level msg))
+                        ([self msg throwable] (emit self level msg throwable)))]))
+   {"getName" (fn [self] (host/ref-get self :name))}))
+
+(__register-class!
+ (fn [v] (and (host/table? v) (= :grain.jolt/slf4j-logger (host/ref-get v :jolt/type))))
+ (fn [_] "org.slf4j.Logger")
+ (fn [_] ["org.slf4j.Logger"]))
+
+(__register-class-statics! "org.slf4j.LoggerFactory" {"getLogger" logger})
+(__register-class-statics! "org.slf4j.MDC" {"getMDCAdapter" (fn [] nil)})
+
+;; io.pedestal.http.sse assembles events in Jackson's ByteArrayBuilder.
+;; The constructor is registered under the imported simple name as well, the
+;; spelling sse.clj's (ByteArrayBuilder.) resolves through.
+(doseq [class-name ["com.fasterxml.jackson.core.util.ByteArrayBuilder" "ByteArrayBuilder"]]
+  (__register-class-ctor! class-name
+    (fn ([] (java.io.ByteArrayOutputStream.))
+        ([n] (java.io.ByteArrayOutputStream. n)))))

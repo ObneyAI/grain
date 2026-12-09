@@ -71,7 +71,7 @@
 
 (defn- still-interned? [^clojure.lang.Var v]
   (when-let [declaring-ns (find-ns (ns-name (.ns v)))]
-    (identical? v (.findInternedVar ^clojure.lang.Namespace declaring-ns (.sym v)))))
+    (identical? v (get (ns-interns declaring-ns) (.sym v)))))
 
 (defn- conflicting-declaration? [existing reducer-fn definition]
   (let [existing-fn (:reducer-fn existing)]

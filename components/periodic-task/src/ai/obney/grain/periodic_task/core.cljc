@@ -1,28 +1,33 @@
 (ns ai.obney.grain.periodic-task.core
-  (:require [chime.core :as chime]
+  (:require #?@(:jolt [[ai.obney.grain.periodic-task.cron :as cron]])
+            [chime.core :as chime]
             [com.brunobonacci.mulog :as u])
   (:import [java.time Instant Duration ZonedDateTime ZoneId]
-           [com.cronutils.model CronType]
-           [com.cronutils.model.definition CronDefinitionBuilder]
-           [com.cronutils.model.time ExecutionTime]
-           [com.cronutils.parser CronParser]))
+           #?@(:jolt []
+               :clj [[com.cronutils.model CronType]
+                     [com.cronutils.model.definition CronDefinitionBuilder]
+                     [com.cronutils.model.time ExecutionTime]
+                     [com.cronutils.parser CronParser]])))
 
 (defn- cron-seq
   "Given a cron expression string and a ZoneId, returns a lazy sequence
    of java.time.Instant representing future execution times."
   [cron-expr zone-id]
-  (let [cron-def  (CronDefinitionBuilder/instanceDefinitionFor CronType/UNIX)
-        parser    (CronParser. cron-def)
-        cron      (.parse parser cron-expr)
-        exec-time (ExecutionTime/forCron cron)]
-    (letfn [(next-times [zdt]
-              (let [opt-next (.nextExecution exec-time zdt)]
-                (when (.isPresent opt-next)
-                  (let [next-zdt (.get opt-next)]
-                    (lazy-seq
-                      (cons (.toInstant next-zdt)
-                            (next-times next-zdt)))))))]
-      (next-times (ZonedDateTime/now zone-id)))))
+  #?(:jolt
+     (cron/cron-seq cron-expr zone-id)
+     :clj
+     (let [cron-def  (CronDefinitionBuilder/instanceDefinitionFor CronType/UNIX)
+           parser    (CronParser. cron-def)
+           cron      (.parse parser cron-expr)
+           exec-time (ExecutionTime/forCron cron)]
+       (letfn [(next-times [zdt]
+                 (let [opt-next (.nextExecution exec-time zdt)]
+                   (when (.isPresent opt-next)
+                     (let [next-zdt (.get opt-next)]
+                       (lazy-seq
+                         (cons (.toInstant next-zdt)
+                               (next-times next-zdt)))))))]
+         (next-times (ZonedDateTime/now zone-id))))))
 
 (defn- periodic-seq-from-config
   [{:keys [every duration]}]

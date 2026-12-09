@@ -1,0 +1,396 @@
+(ns ai.obney.grain.kv-store-lmdb.core
+  "Jolt implementation of the LMDB key/value store.
+
+  The JVM implementation (core.clj) drives LMDB through lmdbjava. Jolt calls
+  liblmdb's C API directly (see ai.obney.grain.kv-store-lmdb.lmdb), so the
+  store keeps LMDB's semantics and on-disk format: an environment written by
+  either runtime opens on the other. The transaction, scan and validation-proof
+  logic below follows core.clj line for line; only the LMDB calls differ.
+
+  Read transactions are opened with MDB_NOTLS, so a reader slot belongs to its
+  transaction rather than to the thread that opened it."
+  (:refer-clojure :exclude [get])
+  (:require [ai.obney.grain.kv-store.interface.protocol :as p]
+            [ai.obney.grain.kv-store-lmdb.lmdb :as lmdb]
+            [jolt.ffi :as ffi])
+  (:import [java.io File]))
+
+(def default-map-size
+  "Default LMDB map size: 10 MB"
+  10485760)
+
+(def default-max-readers
+  "Default LMDB max concurrent reader slots."
+  1024)
+
+(defn start
+  [{{:keys [storage-dir db-name map-size max-readers]} :config
+    :as kv-store}]
+  (let [file (File. ^String storage-dir)
+        _ (.mkdirs file)
+        env (ffi/with-out [pp :pointer]
+              (lmdb/check! "mdb_env_create" (lmdb/mdb-env-create pp))
+              (ffi/read pp :pointer))]
+    (try
+      (lmdb/check! "mdb_env_set_mapsize" (lmdb/mdb-env-set-mapsize env (long (or map-size default-map-size))))
+      (lmdb/check! "mdb_env_set_maxreaders" (lmdb/mdb-env-set-maxreaders env (int (or max-readers default-max-readers))))
+      (lmdb/check! "mdb_env_set_maxdbs" (lmdb/mdb-env-set-maxdbs env 1))
+      (lmdb/check! "mdb_env_open" (lmdb/mdb-env-open env (.getAbsolutePath file) lmdb/MDB_NOTLS 0664))
+      (let [dbi (ffi/with-out [txn-out :pointer]
+                  (lmdb/check! "mdb_txn_begin" (lmdb/mdb-txn-begin env 0 0 txn-out))
+                  (let [txn (ffi/read txn-out :pointer)]
+                    (try
+                      (let [dbi (ffi/with-out [dbi-out :uint]
+                                  (lmdb/check! "mdb_dbi_open" (lmdb/mdb-dbi-open txn db-name lmdb/MDB_CREATE dbi-out))
+                                  (ffi/read dbi-out :uint))]
+                        (lmdb/check! "mdb_txn_commit" (lmdb/mdb-txn-commit txn))
+                        dbi)
+                      (catch Throwable t
+                        (lmdb/mdb-txn-abort txn)
+                        (throw t)))))]
+        (assoc kv-store :env env :db dbi
+               :max-key-size (lmdb/mdb-env-get-maxkeysize env)
+               ::validation-state (atom {:revision nil :proofs []})))
+      (catch Throwable t
+        (lmdb/mdb-env-close env)
+        (throw t)))))
+
+(defn stop
+  [{:keys [env db] :as _kv-store}]
+  (lmdb/mdb-dbi-close env db)
+  (lmdb/mdb-env-close env))
+
+;; --- transactions --------------------------------------------------------------
+
+(defn- begin ^long [env flags]
+  (ffi/with-out [txn-out :pointer]
+    (lmdb/check! "mdb_txn_begin" (lmdb/mdb-txn-begin env 0 flags txn-out))
+    (ffi/read txn-out :pointer)))
+
+(defn- open-read-transaction [env]
+  (try
+    (begin env lmdb/MDB_RDONLY)
+    (catch clojure.lang.ExceptionInfo e
+      (if (= :readers-full (:kv-store/error (ex-data e)))
+        (do (ffi/with-out [dead :int] (lmdb/mdb-reader-check env dead))
+            (begin env lmdb/MDB_RDONLY))
+        (throw e)))))
+
+(defn- scratch
+  "Foreign scratch space for one transaction: a key buffer as large as LMDB's
+  largest key and two MDB_vals. Freed with free-scratch!."
+  [max-key-size]
+  {:k-buf (ffi/alloc (max 1 max-key-size))
+   :k-val (ffi/alloc lmdb/val-bytes)
+   :d-val (ffi/alloc lmdb/val-bytes)
+   :max-key-size max-key-size})
+
+(defn- free-scratch! [{:keys [k-buf k-val d-val]}]
+  (ffi/free k-buf) (ffi/free k-val) (ffi/free d-val))
+
+(defn- fill-key!
+  "Point the scratch key MDB_val at a copy of k."
+  [{:keys [k-buf k-val max-key-size]} ^bytes k]
+  (let [n (alength k)]
+    (when (> n max-key-size)
+      (throw (ex-info (str "Key size " n " exceeds LMDB's maximum of " max-key-size)
+                      {:kv-store/error :bad-key-size})))
+    (ffi/write-array k-buf k)
+    (lmdb/set-val! k-val k-buf n)))
+
+(defn- read-value
+  "Copy a value out of an existing LMDB transaction."
+  [db txn {:keys [d-val] :as scratch} k]
+  (let [rc (lmdb/mdb-get txn db (fill-key! scratch k) d-val)]
+    (if (= rc lmdb/MDB_NOTFOUND)
+      nil
+      (do (lmdb/check! "mdb_get" rc)
+          (lmdb/val-bytes-copy d-val)))))
+
+(defn- write-value!
+  [db txn {:keys [d-val] :as scratch} k ^bytes v]
+  (let [n (alength v)
+        data (ffi/alloc (max 1 n))]
+    (try
+      (ffi/write-array data v)
+      (lmdb/set-val! d-val data n)
+      (lmdb/check! "mdb_put" (lmdb/mdb-put txn db (fill-key! scratch k) d-val 0))
+      true
+      (finally (ffi/free data)))))
+
+(defn- delete-value! [db txn scratch k]
+  (let [rc (lmdb/mdb-del txn db (fill-key! scratch k) 0)]
+    (if (= rc lmdb/MDB_NOTFOUND)
+      false
+      (do (lmdb/check! "mdb_del" rc) true))))
+
+(defn read-snapshot
+  [{:keys [env db max-key-size]} f]
+  (let [txn (open-read-transaction env)
+        scratch (scratch max-key-size)]
+    (try
+      (let [owner (Thread/currentThread) active (volatile! true)]
+        (try
+          (f (fn [{:keys [k]}]
+               (when-not (and @active (identical? owner (Thread/currentThread)))
+                 (throw (ex-info "Read snapshot escaped its callback or thread" {})))
+               (read-value db txn scratch k)))
+          (finally (vreset! active false))))
+      (finally
+        (lmdb/mdb-txn-abort txn)
+        (free-scratch! scratch)))))
+
+(defn get!
+  "Read a value from LMDB. When every reader slot is taken, reclaims stale
+  slots with mdb_reader_check and retries once."
+  [cache args]
+  (read-snapshot cache (fn [get-value] (get-value args))))
+
+(declare transact)
+
+(defn put!
+  [cache {:keys [k v]}]
+  ;; Ordinary public writes participate in the same commit provenance and
+  ;; prefix-proof invalidation as explicit transactional operations.
+  (transact cache :write #((:put %) k v)))
+
+(defn put-batch!
+  [cache {:keys [entries]}]
+  (transact cache :write
+    (fn [tx]
+      (doseq [{:keys [k v]} entries]
+        ((:put tx) k v)))))
+
+(defn- byte-compare [^bytes a ^bytes b]
+  (java.util.Arrays/compareUnsigned a b))
+
+(defn- prefix-end [^bytes prefix]
+  (when prefix
+    (loop [i (dec (alength prefix))]
+      (when (>= i 0)
+        (if (= 255 (bit-and 255 (aget prefix i)))
+          (recur (dec i))
+          (let [out (java.util.Arrays/copyOf prefix (inc i))]
+            (aset-byte out i (unchecked-byte (inc (bit-and 255 (aget prefix i)))))
+            out))))))
+
+;; --- cursors -------------------------------------------------------------------
+
+(defn- open-cursor [db txn]
+  (ffi/with-out [cursor-out :pointer]
+    (lmdb/check! "mdb_cursor_open" (lmdb/mdb-cursor-open txn db cursor-out))
+    (ffi/read cursor-out :pointer)))
+
+(defn- cursor-move!
+  "Position the cursor with op; true when it lands on an entry."
+  [cursor {:keys [k-val d-val]} op]
+  (let [rc (lmdb/mdb-cursor-get cursor k-val d-val op)]
+    (if (= rc lmdb/MDB_NOTFOUND)
+      false
+      (do (lmdb/check! "mdb_cursor_get" rc) true))))
+
+(defn- cursor-seek!
+  "Position the cursor at the first key >= k; true when there is one."
+  [cursor scratch k]
+  (fill-key! scratch k)
+  (cursor-move! cursor scratch lmdb/MDB_SET_RANGE))
+
+(defn- with-scan-cursor [db txn spare f]
+  (let [cursor (if-let [cursor (when spare @spare)]
+                 (do (vreset! spare nil) cursor)
+                 (open-cursor db txn))]
+    (try
+      (f cursor)
+      (finally
+        (if (and spare (nil? @spare))
+          (vreset! spare cursor)
+          (lmdb/mdb-cursor-close cursor))))))
+
+(defn- close-spare-cursor! [spare]
+  (when-let [cursor @spare]
+    (vreset! spare nil)
+    (lmdb/mdb-cursor-close cursor)))
+
+(defn- scan [db txn spare {:keys [prefix from to reverse?] :as options} rf initial check! max-key-size]
+  (when-not (every? #{:prefix :from :to :reverse?} (keys options))
+    (throw (ex-info "Unknown transaction range option" {:options options})))
+  (let [prefix (when (seq prefix) prefix)
+        from (when (seq from) from)
+        lower (cond (nil? prefix) from (nil? from) prefix
+                    (pos? (byte-compare prefix from)) prefix :else from)
+        end (prefix-end prefix)
+        upper (cond (nil? end) to (nil? to) end
+                    (neg? (byte-compare end to)) end :else to)]
+    (if (or (and upper (zero? (alength ^bytes upper)))
+            (and lower upper (not (neg? (byte-compare lower upper)))))
+      initial
+      ;; Each scan owns its MDB_vals, so a nested scan or point read inside the
+      ;; reducer cannot move this cursor's key and value out from under it.
+      (let [vals (scratch max-key-size)]
+        (try
+          (with-scan-cursor db txn spare
+            (fn [cursor]
+              (let [found (if reverse?
+                            (if upper
+                              (if (cursor-seek! cursor vals upper)
+                                (cursor-move! cursor vals lmdb/MDB_PREV)
+                                (cursor-move! cursor vals lmdb/MDB_LAST))
+                              (cursor-move! cursor vals lmdb/MDB_LAST))
+                            (if lower
+                              (cursor-seek! cursor vals lower)
+                              (cursor-move! cursor vals lmdb/MDB_FIRST)))]
+                (loop [found found acc initial]
+                  (check! false)
+                  (if-not found acc
+                    (let [k (lmdb/val-bytes-copy (:k-val vals))]
+                      (if (or (and lower (neg? (byte-compare k lower)))
+                              (and upper (not (neg? (byte-compare k upper)))))
+                        acc
+                        (let [next (rf acc {:k k :v (lmdb/val-bytes-copy (:d-val vals))})]
+                          (if (reduced? next) @next
+                              (recur (cursor-move! cursor vals (if reverse? lmdb/MDB_PREV lmdb/MDB_NEXT))
+                                     next))))))))))
+          (finally (free-scratch! vals)))))))
+
+;; --- transact ------------------------------------------------------------------
+
+(def ^:private ^ThreadLocal transactions (ThreadLocal.))
+(def ^:private max-validation-proofs 16)
+
+(defn- overlapping-prefix? [prefix ^bytes key]
+  ;; Treat writes at a parent prefix conservatively as overlapping too.
+  (let [n (min (count prefix) (alength key))]
+    (loop [i 0]
+      (or (= i n)
+          (and (= (nth prefix i) (aget key i)) (recur (inc i)))))))
+
+(defn- invalidate-proofs! [proofs key]
+  ;; Copy only when some proof actually overlaps; most writes touch none.
+  (when proofs
+    (let [current @proofs]
+      (when (some (fn [[_ prefix]] (overlapping-prefix? prefix key)) current)
+        (vreset! proofs (into [] (remove (fn [[_ prefix]] (overlapping-prefix? prefix key))) current))))))
+
+(defn- same-validation? [[validator prefix] other-validator other-prefix]
+  (and (identical? validator other-validator) (= prefix other-prefix)))
+
+(defn transact [{:keys [env db max-key-size] :as cache} mode f]
+  (when-not (#{:read :write} mode)
+    (throw (ex-info "Transaction mode must be :read or :write" {:mode mode})))
+  (let [previous (.get transactions)]
+    (when (contains? previous env)
+      (throw (ex-info "Nested transactions on the same store are unsupported" {})))
+    (.set transactions (conj (or previous #{}) env))
+    (try
+      (let [active (volatile! true) owner (Thread/currentThread) failure (atom nil)
+            check! (fn [write?]
+                     (when-not (and @active (identical? owner (Thread/currentThread)))
+                       (throw (ex-info "Transaction operation escaped its callback or thread" {})))
+                     (when (and write? (= mode :read))
+                       (throw (ex-info "Read transaction cannot write" {}))))
+            invoke (fn [write? operation]
+                     (try (check! write?) (operation)
+                          (catch Throwable e (compare-and-set! failure nil e) (throw e))))
+            txn (if (= mode :write) (begin env 0) (open-read-transaction env))
+            scratch (scratch max-key-size)
+            committed? (volatile! false)]
+        (try
+          (let [spare (volatile! nil)
+                validation-state (when (= mode :write) (::validation-state cache))
+                write-id (when validation-state (lmdb/mdb-txn-id txn))
+                base-id (when write-id (dec write-id))
+                ;; The preceding native commit may already have released the
+                ;; writer lock while its proof is still being published.
+                before (when validation-state (locking validation-state @validation-state))
+                proofs (when validation-state
+                         (volatile! (if (= base-id (:revision before)) (:proofs before) [])))
+                modified? (volatile! false)]
+            (try
+              (let [operations {:get (fn [k] (invoke false #(read-value db txn scratch k)))
+                                :put (fn [k v]
+                                       (invoke true #(do
+                                                       (invalidate-proofs! proofs k)
+                                                       (let [result (write-value! db txn scratch k v)]
+                                                         (vreset! modified? true)
+                                                         result))))
+                                :delete (fn [k]
+                                          (invoke true #(do
+                                                          (invalidate-proofs! proofs k)
+                                                          (let [deleted? (delete-value! db txn scratch k)]
+                                                            (when deleted? (vreset! modified? true))
+                                                            deleted?))))
+                                :reduce (fn [options rf initial]
+                                          (invoke false #(scan db txn spare options rf initial check! max-key-size)))
+                                ;; Map capacity vs the data file's last allocated page
+                                ;; (high-water, including free pages), as committed.
+                                :space (fn []
+                                         (invoke false #(let [info (lmdb/env-info env)]
+                                                          {:map-bytes (:map-size info)
+                                                           :high-water-bytes (* (inc (:last-page-number info))
+                                                                                (long (lmdb/page-size env)))})))}
+                    operations (cond-> operations
+                                 proofs
+                                 (assoc :with-validation
+                                        (fn [prefix validator update!]
+                                          (invoke true
+                                            (fn []
+                                              (when-not (and (bytes? prefix) (pos? (alength ^bytes prefix))
+                                                             (<= (alength ^bytes prefix) max-key-size)
+                                                             (fn? validator) (fn? update!))
+                                                (throw (ex-info "Expected byte prefix, validator and preserving update" {})))
+                                              (let [prefix (vec prefix)]
+                                                (when-not (some #(same-validation? % validator prefix) @proofs)
+                                                  (validator operations))
+                                                (let [result (update!)]
+                                                  ;; The caller promises its update preserves the checked
+                                                  ;; invariant. Subsequent ordinary writes invalidate it.
+                                                  (vswap! proofs #(vec (take-last max-validation-proofs
+                                                                         (conj (into [] (remove
+                                                                                          (fn [proof] (same-validation? proof validator prefix))) %)
+                                                                               [validator prefix]))))
+                                                  result)))))))
+                    result (f operations)]
+                (when-let [cause @failure]
+                  (throw (ex-info "Transaction aborted after an operation failed" {} cause)))
+                (when (= mode :write)
+                  ;; Write cursors must close while their transaction is live;
+                  ;; sequential scans reuse one idle cursor.
+                  (close-spare-cursor! spare)
+                  (if validation-state
+                    (locking validation-state
+                      ;; Pair commit/publication with the next writer's proof
+                      ;; snapshot. Readers and write callbacks take no such lock.
+                      (vreset! committed? true)
+                      (lmdb/check! "mdb_txn_commit" (lmdb/mdb-txn-commit txn))
+                      ;; Use this transaction's ID, never the environment's
+                      ;; potentially newer foreign commit. Empty commits retain
+                      ;; the base ID. A racing older publisher cannot replace
+                      ;; newer evidence.
+                      (let [revision (if @modified? write-id base-id)]
+                        (swap! validation-state
+                               (fn [current]
+                                 (if (and (:revision current) (> (:revision current) revision)) current
+                                   {:revision revision :proofs @proofs})))))
+                    (do (vreset! committed? true)
+                        (lmdb/check! "mdb_txn_commit" (lmdb/mdb-txn-commit txn)))))
+                result)
+              (finally
+                (vreset! active false)
+                (close-spare-cursor! spare))))
+          (finally
+            ;; mdb_txn_commit frees the transaction whether or not it succeeds.
+            (when-not @committed? (lmdb/mdb-txn-abort txn))
+            (free-scratch! scratch))))
+      (finally
+        (if previous (.set transactions previous) (.remove transactions))))))
+
+(defrecord KV-Store-LMDB [config]
+  p/KVStore
+  (start [this] (start this))
+  (stop [this] (stop this))
+  (get! [this args] (get! this args))
+  (read-snapshot [this f] (read-snapshot this f))
+  (put! [this args] (put! this args))
+  (put-batch! [this args] (put-batch! this args))
+  p/TransactionalStore
+  (transact [this mode f] (transact this mode f)))

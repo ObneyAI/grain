@@ -1,0 +1,27 @@
+(ns ai.obney.grain.datastar.jolt-channels
+  "Whether a core.async channel has been closed, on Jolt.
+
+  Clojure's core.async answers this through the Channel protocol's closed?.
+  Jolt's channels keep the same flag but do not export it, so this reads the
+  closed? field of the channel's Chez record directly. Loading fails loudly if
+  a Jolt release renames the field, rather than reporting every channel open."
+  (:require [clojure.core.async :as async]
+            [jolt.scheme :as scheme]))
+
+(scheme/eval-string
+ "(define (grain-datastar-chan-closed-index ch)
+    (let loop ((names (vector->list (record-type-field-names (record-rtd ch)))) (i 0))
+      (cond ((null? names) #f)
+            ((eq? (car names) 'closed?) i)
+            (else (loop (cdr names) (+ i 1))))))
+  (define (grain-datastar-chan-closed? ch)
+    (let ((rtd (record-rtd ch)))
+      ((record-accessor rtd (grain-datastar-chan-closed-index ch)) ch)))")
+
+(when-not (scheme/call "grain-datastar-chan-closed-index" (async/chan))
+  (throw (ex-info "Jolt core.async channels no longer expose a closed? field" {})))
+
+(defn closed?
+  "True once `ch` has been closed, whether or not values remain buffered."
+  [ch]
+  (boolean (scheme/call "grain-datastar-chan-closed?" ch)))

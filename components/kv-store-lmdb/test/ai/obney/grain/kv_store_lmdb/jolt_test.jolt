@@ -1,0 +1,93 @@
+(ns ai.obney.grain.kv-store-lmdb.jolt-test
+  "Jolt counterparts of the interface tests that reach into lmdbjava: native
+  commit IDs, commits made outside the store, and LMDB's capacity errors."
+  (:require [clojure.test :refer [deftest is use-fixtures]]
+            [ai.obney.grain.kv-store.interface :as kv]
+            [ai.obney.grain.kv-store-lmdb.interface :as lmdb-store]
+            [ai.obney.grain.kv-store-lmdb.lmdb :as lmdb]
+            [clojure.java.io :as io]
+            [jolt.ffi :as ffi]))
+
+(defn- delete-dir [dir]
+  (doseq [f (reverse (file-seq (io/file dir)))] (io/delete-file f true)))
+
+(defn- with-store [opts f]
+  (let [dir (str "/tmp/kv-lmdb-jolt-test-" (random-uuid))
+        cache (kv/start (lmdb-store/->KV-Store-LMDB (merge {:storage-dir dir :db-name "test"
+                                                            :map-size (* 1024 1024 64)}
+                                                           opts)))]
+    (try (f cache)
+         (finally (kv/stop cache) (delete-dir dir)))))
+
+(def ^:dynamic *cache* nil)
+(use-fixtures :each (fn [f] (with-store {} #(binding [*cache* %] (f)))))
+
+(defn- native-put!
+  "Commit one entry straight through liblmdb, outside the store."
+  [{:keys [env db]} ^bytes k ^bytes v]
+  (let [txn (ffi/with-out [out :pointer]
+              (lmdb/check! "mdb_txn_begin" (lmdb/mdb-txn-begin env 0 0 out))
+              (ffi/read out :pointer))
+        kbuf (ffi/alloc (alength k)) vbuf (ffi/alloc (alength v))
+        kval (ffi/alloc lmdb/val-bytes) dval (ffi/alloc lmdb/val-bytes)]
+    (try
+      (ffi/write-array kbuf k) (ffi/write-array vbuf v)
+      (lmdb/set-val! kval kbuf (alength k)) (lmdb/set-val! dval vbuf (alength v))
+      (lmdb/check! "mdb_put" (lmdb/mdb-put txn db kval dval 0))
+      (lmdb/check! "mdb_txn_commit" (lmdb/mdb-txn-commit txn))
+      (finally (doseq [p [kbuf vbuf kval dval]] (ffi/free p))))))
+
+(deftest equal-value-puts-commit-a-native-transaction
+  (let [k (byte-array [10 1])
+        put! #(kv/transact *cache* :write (fn [tx] ((:put tx) k (byte-array [7]))))]
+    (put!)
+    (let [before (:last-transaction-id (lmdb/env-info (:env *cache*)))]
+      (put!)
+      (is (= (inc before) (:last-transaction-id (lmdb/env-info (:env *cache*))))))))
+
+(deftest native-commits-outside-the-store-require-revalidation
+  (let [prefix (byte-array [10]) k (byte-array [10 1]) calls (atom 0)
+        validator (fn [tx]
+                    (swap! calls inc)
+                    (when-not (= [7] (vec ((:get tx) k)))
+                      (throw (ex-info "Invalid value" {}))))
+        checked #(kv/transact *cache* :write
+                   (fn [tx] ((:with-validation tx) prefix validator (fn [] nil))))]
+    (kv/put! *cache* {:k k :v (byte-array [7])})
+    (checked)
+    (checked)
+    (is (= 1 @calls) "Settled evidence is reused")
+    (native-put! *cache* (byte-array [30]) (byte-array [8]))
+    (checked)
+    (is (= 2 @calls) "An unrelated native commit still forces revalidation")
+    (native-put! *cache* k (byte-array [99]))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid value" (checked))
+        "A native commit that breaks the invariant is caught")))
+
+(deftest exhausted-readers-report-the-lmdb-condition
+  (with-store {:max-readers 1}
+    (fn [cache]
+      (let [ready (promise) release (promise)
+            holder (future (kv/read-snapshot cache (fn [_] (deliver ready true)
+                                                      (deref release 10000 ::timeout))))]
+        (try
+          (is (= true (deref ready 10000 ::timeout)))
+          (let [e (try (kv/get! cache {:k (.getBytes "key")}) nil
+                       (catch clojure.lang.ExceptionInfo e e))]
+            (is (= :readers-full (:kv-store/error (ex-data e))))
+            (is (= lmdb/MDB_READERS_FULL (:lmdb/rc (ex-data e)))))
+          (finally
+            (deliver release true)
+            (deref holder 10000 ::timeout)))))))
+
+(deftest a-full-map-reports-map-full
+  (with-store {:map-size (* 256 1024)}
+    (fn [cache]
+      (let [e (try (kv/put-batch! cache {:entries (for [i (range 512)]
+                                                    {:k (.getBytes (str "key-" i))
+                                                     :v (byte-array 4096)})})
+                   nil
+                   (catch clojure.lang.ExceptionInfo e e))
+            cause (loop [t e] (if (or (nil? t) (:kv-store/error (ex-data t))) t (recur (ex-cause t))))]
+        (is (= :map-full (:kv-store/error (ex-data cause))))
+        (is (nil? (kv/get! cache {:k (.getBytes "key-0")})) "The failed batch committed nothing")))))

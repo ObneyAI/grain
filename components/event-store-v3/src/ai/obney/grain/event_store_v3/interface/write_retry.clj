@@ -48,6 +48,16 @@
                (conj seen error) (conj result error)))
       result)))
 
+(defn- sqlite-busy?
+  "SQLITE_BUSY or SQLITE_LOCKED. sqlite-jdbc reports the result code; Jolt's
+  native driver reports none (0), so there the fixed sqlite3_errmsg text for
+  those two codes identifies them."
+  [^SQLException e]
+  (let [code (.getErrorCode e)]
+    (if (zero? code)
+      (boolean (some->> (.getMessage e) (re-find #"database (table |schema )?is locked")))
+      (contains? #{5 6} (bit-and 255 code)))))
+
 (defn sql-contention? [backend throwable]
   (let [errors (exception-chain throwable)]
     (and
@@ -60,7 +70,7 @@
       (some #(and (instance? SQLException %)
                   (case backend
                     :postgres (= "55P03" (.getSQLState ^SQLException %))
-                    :sqlite (contains? #{5 6} (bit-and 255 (.getErrorCode ^SQLException %)))
+                    :sqlite (sqlite-busy? %)
                     false))
             errors)))))
 

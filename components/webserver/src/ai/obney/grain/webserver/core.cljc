@@ -1,5 +1,6 @@
 (ns ai.obney.grain.webserver.core
-  (:require [integrant.core :as ig]
+  (:require #?@(:jolt [[ai.obney.grain.webserver.jolt.server :as jolt-server]])
+            [integrant.core :as ig]
             [io.pedestal.http :as http]
             [io.pedestal.http.route :as route]
             [clojure.set :as set]))
@@ -7,7 +8,8 @@
 (def ^:private system
   {::server {::http/port 8080
              ::http/host "0.0.0.0"
-             ::http/type :jetty
+             ::http/type #?(:jolt jolt-server/server :clj :jetty)
+             #?@(:jolt [::http/chain-provider jolt-server/chain-provider])
              ::http/routes #(route/expand-routes #{["/" :get (fn [_req] {:status 200 :body "Hello, world!"}) :route-name :default]})
              ::http/join? false}})
 
