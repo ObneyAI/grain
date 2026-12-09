@@ -780,18 +780,22 @@
                             @app/app (java.util.UUID/fromString \"%s\"))"
                          tenant-id)
                  30000)]
-    (doseq [[event-type {:keys [before estimated deleted after receipt?]}] result]
-      (info (str event-type ": " (:count before) " -> " (:count after)
-                 ", deleted " deleted))
+    ;; Judged against the records that existed when compaction committed:
+    ;; processors and periodic triggers keep appending during the scenario.
+    (doseq [[event-type {:keys [before estimated deleted at-compaction after
+                                retained-newest? appended-after receipt?]}] result]
+      (info (str event-type ": " (:count at-compaction) " -> " (:count after)
+                 ", deleted " deleted ", appended after compaction " appended-after))
       (check (str event-type " had multiple live bookkeeping records")
              (> (:count before) (count (:keys before))))
       (check (str event-type " estimate matched the applied deletion")
              (= estimated deleted))
       (check (str event-type " emitted a durable compaction receipt") receipt?)
       (check (str event-type " deleted exactly the non-latest records")
-             (= deleted (- (:count before) (:count after))))
+             (and retained-newest?
+                  (= deleted (- (:count at-compaction) (:count after)))))
       (check (str event-type " retained exactly one record per policy key")
-             (and (= (:keys before) (:keys after))
+             (and (= (:keys at-compaction) (:keys after))
                   (= (:count after) (count (:keys after))))))
 
     ;; The todo processor must continue from its preserved newest checkpoint.
