@@ -76,16 +76,16 @@ Pedestal and SLF4J log lines the Jolt webserver prints.
 | event-store-postgres-v3 | jolt-lang/db's `next.jdbc` over libpq, through its connection pool, which takes HikariCP's pool options (`maximum-pool-size`, `connection-timeout`, `idle-timeout`, `max-lifetime`) and reports the same pool gauges. Each connection sets libpq's verbose error verbosity once, which puts the SQLState in error text. Reads stream through a cursor. Array parameters bind as vectors. |
 | event-notifier-postgres | LISTEN on a jolt-lang/db connection; notifications are read through libpq (`PQconsumeInput`, `PQnotifies`) as soon as they arrive, waiting on the connection's socket with `poll` for up to 100 ms at a time, as pgjdbc's `getNotifications(100)` does on the JVM. |
 | periodic-task | A UNIX cron implementation (`cron.jolt`) replaces cron-utils: five fields, lists, ranges, steps, month and day names, day-of-month or day-of-week as in Vixie cron. It accepts the expressions cron-utils' `CronType/UNIX` accepts and gives the same fire times, across daylight-saving transitions too. |
-| read-model-processor-v2 | RoaringBitmap, `java.util.HexFormat` and `ThreadLocalRandom` stand-ins (`jolt_host.jolt`). The RoaringBitmap stand-in keeps Roaring's array and bitset containers (arrays grow in place; small sets combine by sorted merge), reads and writes Roaring's portable format, and produces the same bytes as the JVM for bitmaps without run containers; `roaring_bitmap_test.clj` checks it against Roaring on both runtimes. Key encoding and text search go through `strings.jolt` so keys, their order and search terms match the JVM. Deferred-build ownership reads process start times from `ps`. |
+| read-model-processor-v2 | RoaringBitmap, `java.util.HexFormat` and `ThreadLocalRandom` stand-ins (`jolt_host.jolt`). The RoaringBitmap stand-in keeps Roaring's array and bitset containers (arrays grow in place; small sets combine by sorted merge), reads and writes Roaring's portable format, and produces the same bytes as the JVM for bitmaps without run containers; `roaring_bitmap_test.clj` checks it against Roaring on both runtimes. Key encoding and text search go through `strings.jolt` so keys, their order and search terms match the JVM. Deferred-build ownership reads process start times as the JDK does (`sysctl` on macOS, `/proc` on Linux), to the same millisecond, so JVM and Jolt processes can share an LMDB cache directory. |
 
 ## Limits
 
 - A Jolt string cannot contain an unpaired surrogate, so the read-model key
   domain on Jolt excludes them; every other string encodes and orders as on
   the JVM.
-- Deferred-build ownership compares process start times computed by the same
-  runtime. Do not share one LMDB cache directory between JVM and Jolt
-  processes.
+- On a platform other than macOS and Linux, deferred-build ownership reads
+  process start times from `ps`, to the second. Such a Jolt process cannot
+  share an LMDB cache directory with JVM processes.
 - Jolt 0.8.34 evaluates the arguments of a constructor or instance-method
   call right to left; function and static-method calls are left to right as
   in Clojure. `(UUID. (.getLong in) (.getLong in))` swaps the halves. Bind

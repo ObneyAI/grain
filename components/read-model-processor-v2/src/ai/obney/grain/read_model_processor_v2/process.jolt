@@ -1,10 +1,76 @@
 (ns ai.obney.grain.read-model-processor-v2.process
-  "Jolt side of process.clj. Jolt's ProcessHandle has no info(), so a
-  process's start time comes from ps(1) (lstart, in UTC, to the second). Start
-  times are compared only with others computed here, so the coarser
-  resolution identifies a process as well as the JVM's does."
+  "Jolt side of process.clj. Start times are epoch milliseconds computed as
+  the JDK's ProcessHandle.Info computes them, so JVM and Jolt processes
+  sharing a cache directory recognise each other's markers.
+
+  The source is chosen once, at load: ProcessHandle.info where the running
+  Jolt has it; otherwise sysctl(KERN_PROC_PID) on macOS or /proc on Linux,
+  the sources the JDK reads; ps(1), to the second, as a last resort."
   (:require [clojure.java.shell :as shell]
-            [clojure.string :as string]))
+            [clojure.string :as string]
+            [jolt.ffi :as ffi]))
+
+;; --- ProcessHandle.info ------------------------------------------------------
+
+(defn- info-start-ms [pid]
+  (some-> (java.lang.ProcessHandle/of (long pid))
+          (.orElse nil)
+          .info
+          .startInstant
+          (.orElse nil)
+          .toEpochMilli))
+
+;; --- macOS: sysctl kinfo_proc, as ProcessHandleImpl_macosx.c ----------------
+
+(def ^:private kinfo-proc-bytes 648)
+
+(defn- sysctl-source []
+  (let [sysctl (ffi/cfn "sysctl" [:pointer :uint :pointer :pointer :pointer :size_t] :int)]
+    (fn [pid]
+      (ffi/with-alloc [mib 16]
+        (ffi/with-alloc [size 8]
+          (ffi/with-alloc [kp kinfo-proc-bytes]
+            ;; CTL_KERN, KERN_PROC, KERN_PROC_PID, pid
+            (ffi/write mib :int 1 0)
+            (ffi/write mib :int 14 4)
+            (ffi/write mib :int 1 8)
+            (ffi/write mib :int (int pid) 12)
+            (ffi/write size :size_t kinfo-proc-bytes)
+            ;; A missing pid succeeds with a zero size.
+            (when (and (zero? (sysctl mib 4 kp size ffi/null 0))
+                       (pos? (ffi/read size :size_t)))
+              ;; kp_proc.p_starttime: tv_sec (long) at 0, tv_usec (int) at 8.
+              (let [ms (+ (* 1000 (ffi/read kp :int64 0))
+                          (quot (ffi/read kp :int 8) 1000))]
+                (when (pos? ms) ms)))))))))
+
+;; --- Linux: /proc, as ProcessHandleImpl_linux.c ------------------------------
+
+;; USER_HZ, the unit of /proc's clock-tick fields, is 100 on every Linux ABI.
+(def ^:private clock-ticks-per-second 100)
+
+(defn- procfs-source
+  "A start-time fn over the proc filesystem mounted at root."
+  [root]
+  (let [boot-ms (some->> (slurp (str root "/stat"))
+                         string/split-lines
+                         (some #(when (string/starts-with? % "btime ") %))
+                         (re-find #"\d+")
+                         parse-long
+                         (* 1000))]
+    (when boot-ms
+      (fn [pid]
+        (when-let [stat (try (slurp (str root "/" pid "/stat"))
+                             (catch Exception _ nil))]
+          ;; Field 2, the command name, is parenthesised and may itself hold
+          ;; spaces and parentheses; the fields after the last ")" start at 3.
+          (let [fields (string/split (string/trim (subs stat (inc (string/last-index-of stat ")"))))
+                                     #"\s+")
+                ticks (some-> (get fields 19) parse-long)]
+            (when (and ticks (pos? ticks))
+              (+ boot-ms (quot (* ticks 1000) clock-ticks-per-second)))))))))
+
+;; --- ps(1), to the second ----------------------------------------------------
 
 (def ^:private months
   {"Jan" 1 "Feb" 2 "Mar" 3 "Apr" 4 "May" 5 "Jun" 6
@@ -20,9 +86,7 @@
         doe (+ (* yoe 365) (quot yoe 4) (- (quot yoe 100)) doy)]
     (+ (* era 146097) doe -719468)))
 
-(defn start-ms
-  "Process pid's start time in epoch milliseconds (to the second), or nil."
-  [pid]
+(defn- ps-start-ms [pid]
   (let [{:keys [exit out]} (shell/sh "ps" "-o" "lstart=" "-p" (str pid)
                                      :env {"TZ" "UTC" "LC_ALL" "C" "PATH" "/bin:/usr/bin"})
         [_ month day clock year] (string/split (string/trim (str out)) #"\s+")]
@@ -30,6 +94,26 @@
       (let [[h m s] (map parse-long (string/split clock #":"))]
         (* 1000 (+ (* 86400 (days-from-civil (parse-long year) (months month) (parse-long day)))
                    (* 3600 h) (* 60 m) s))))))
+
+;; --- source selection --------------------------------------------------------
+
+(defn- working
+  "f, when it answers a start time for this process."
+  [f]
+  (try (when (and f (f (.pid (java.lang.ProcessHandle/current)))) f)
+       (catch Throwable _ nil)))
+
+(def ^:private source
+  (let [os (string/lower-case (str (System/getProperty "os.name")))]
+    (or (working info-start-ms)
+        (cond (string/includes? os "mac") (working (try (sysctl-source) (catch Throwable _ nil)))
+              (string/includes? os "linux") (working (try (procfs-source "/proc") (catch Throwable _ nil))))
+        ps-start-ms)))
+
+(defn start-ms
+  "Process pid's start time in epoch milliseconds, or nil."
+  [pid]
+  (source pid))
 
 (defn self []
   (let [pid (.pid (java.lang.ProcessHandle/current))]
