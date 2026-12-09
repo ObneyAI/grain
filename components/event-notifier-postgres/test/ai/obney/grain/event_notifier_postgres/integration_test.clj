@@ -69,6 +69,12 @@
 (defn- take-message [ch]
   (async/alt!! ch ([value] value) (async/timeout 5000) ::timeout))
 
+(defn- drop-listener-connections!
+  "Terminate every listener connection, as a failover or network fault would."
+  []
+  (jdbc/execute! (pg-pool) ["SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                             WHERE application_name = 'grain-event-notifier'"]))
+
 (defn- eventually? [pred]
   (let [deadline (+ (System/nanoTime) 5000000000)]
     (loop []
@@ -128,7 +134,7 @@
       (try
         (is (.isAlive ^Thread (:thread listener)))
         (finally (notifier/stop-listener listener)))
-      (is (.isClosed ^java.sql.Connection (:connection listener)))
+      (is (.isClosed ^java.sql.Connection @(:connection listener)))
       (is (not (.isAlive ^Thread (:thread listener)))))))
 
 ;; =====================================
@@ -163,3 +169,64 @@
           (notifier/stop-bridge bridge)
           (async/close! sub-chan)
           (pubsub/stop ps-inst))))))
+
+;; =====================================
+;; Lost listener connection
+;; =====================================
+
+(deftest bridge-catches-up-after-its-listener-connection-is-lost
+  (testing "A dropped connection is reopened, and tenants appended while it was down are caught up"
+    (let [tenant-a (uuid/v4)
+          tenant-b (uuid/v4)
+          ps-inst (pubsub/start {:type :core-async :topic-fn :event/type})
+          sub-chan (async/chan 10)
+          _ (pubsub/sub ps-inst {:topic :test/notify-event :sub-chan sub-chan})
+          bridge (notifier/start-bridge
+                  {:connection-config (:conn (pg-config))
+                   :event-store *event-store*
+                   :event-pubsub ps-inst})]
+      (try
+        (let [[first-event] (append! tenant-a [1])]
+          (notify! (pg-pool) tenant-a)
+          (is (= (:event/id first-event) (:event/id (take-message sub-chan)))))
+        (drop-listener-connections!)
+        ;; Its notification is lost with the connection.
+        (let [[missed] (append! tenant-a [2])]
+          (notify! (pg-pool) tenant-a)
+          (is (= (:event/id missed) (:event/id (take-message sub-chan)))
+              "The tenant is caught up once the listener reconnects"))
+        (is (eventually? #(= 1 (count (jdbc/execute! (pg-pool) ["SELECT 1 FROM pg_stat_activity
+                                                                WHERE application_name = 'grain-event-notifier'"])))))
+        (let [[later] (append! tenant-b [3])]
+          (notify! (pg-pool) tenant-b)
+          (is (= (:event/id later) (:event/id (take-message sub-chan)))
+              "Notifications arrive again after the reconnect"))
+        (finally
+          (notifier/stop-bridge bridge)
+          (async/close! sub-chan)
+          (pubsub/stop ps-inst))))))
+
+(deftest listener-backs-off-between-failed-reconnects
+  (testing "Reconnect attempts wait a growing delay instead of retrying in a tight loop"
+    (let [open @#'notifier/open-listen-connection
+          attempts (atom [])
+          failures (atom 3)]
+      (with-redefs-fn {#'notifier/open-listen-connection
+                       (fn [config]
+                         (swap! attempts conj (System/nanoTime))
+                         (if (and (> (count @attempts) 1) (pos? (swap! failures dec)))
+                           (throw (ex-info "database unavailable" {}))
+                           (open config)))}
+        (fn []
+          (let [listener (notifier/start-listener
+                          {:connection-config (:conn (pg-config))
+                           :on-notification (fn [_] nil)})]
+            (try
+              (drop-listener-connections!)
+              (is (eventually? #(<= 4 (count @attempts))) "It keeps trying until it reconnects")
+              (let [gaps (map (fn [[a b]] (/ (- b a) 1e6)) (partition 2 1 (rest @attempts)))]
+                (is (every? #(>= % 50) gaps) (str "Each retry waits: " (vec gaps)))
+                (is (apply < gaps) (str "Each wait is longer than the last: " (vec gaps))))
+              (Thread/sleep 300)
+              (is (= 4 (count @attempts)) "It stops reopening once connected")
+              (finally (notifier/stop-listener listener)))))))))

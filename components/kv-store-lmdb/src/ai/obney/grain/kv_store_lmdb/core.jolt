@@ -76,17 +76,30 @@
             (begin env lmdb/MDB_RDONLY))
         (throw e)))))
 
+(defn- free-scratch! [{:keys [k-buf k-val d-val]}]
+  (doseq [p [k-buf k-val d-val] :when p] (ffi/free p)))
+
 (defn- scratch
   "Foreign scratch space for one transaction: a key buffer as large as LMDB's
-  largest key and two MDB_vals. Freed with free-scratch!."
+  largest key and two MDB_vals. Freed with free-scratch!. If an allocation
+  fails, the ones before it are freed."
   [max-key-size]
-  {:k-buf (ffi/alloc (max 1 max-key-size))
-   :k-val (ffi/alloc lmdb/val-bytes)
-   :d-val (ffi/alloc lmdb/val-bytes)
-   :max-key-size max-key-size})
+  (let [parts (volatile! {:max-key-size max-key-size})]
+    (try
+      (doseq [[k n] [[:k-buf (max 1 max-key-size)] [:k-val lmdb/val-bytes] [:d-val lmdb/val-bytes]]]
+        (vswap! parts assoc k (ffi/alloc n)))
+      @parts
+      (catch Throwable t
+        (free-scratch! @parts)
+        (throw t)))))
 
-(defn- free-scratch! [{:keys [k-buf k-val d-val]}]
-  (ffi/free k-buf) (ffi/free k-val) (ffi/free d-val))
+(defn- begin-with-scratch
+  "Begin a transaction with begin! for scratch already allocated, freeing the
+  scratch if begin! fails. Scratch is allocated before the transaction begins,
+  so a failed allocation never leaves a transaction open."
+  [scratch begin!]
+  (try (begin!)
+       (catch Throwable t (free-scratch! scratch) (throw t))))
 
 (defn- fill-key!
   "Point the scratch key MDB_val at a copy of k."
@@ -126,8 +139,8 @@
 
 (defn read-snapshot
   [{:keys [env db max-key-size]} f]
-  (let [txn (open-read-transaction env)
-        scratch (scratch max-key-size)]
+  (let [scratch (scratch max-key-size)
+        txn (begin-with-scratch scratch #(open-read-transaction env))]
     (try
       (let [owner (Thread/currentThread) active (volatile! true)]
         (try
@@ -291,8 +304,8 @@
             invoke (fn [write? operation]
                      (try (check! write?) (operation)
                           (catch Throwable e (compare-and-set! failure nil e) (throw e))))
-            txn (if (= mode :write) (begin env 0) (open-read-transaction env))
             scratch (scratch max-key-size)
+            txn (begin-with-scratch scratch #(if (= mode :write) (begin env 0) (open-read-transaction env)))
             committed? (volatile! false)]
         (try
           (let [spare (volatile! nil)

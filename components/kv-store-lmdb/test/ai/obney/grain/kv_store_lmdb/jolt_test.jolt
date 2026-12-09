@@ -91,3 +91,27 @@
             cause (loop [t e] (if (or (nil? t) (:kv-store/error (ex-data t))) t (recur (ex-cause t))))]
         (is (= :map-full (:kv-store/error (ex-data cause))))
         (is (nil? (kv/get! cache {:k (.getBytes "key-0")})) "The failed batch committed nothing")))))
+
+(deftest a-failed-transaction-setup-leaves-nothing-open
+  ;; A transaction's scratch space is native memory. If allocating it fails,
+  ;; the call fails without leaving a transaction or memory behind. A write
+  ;; transaction left open would hold LMDB's single writer and block every
+  ;; later write.
+  (let [k (byte-array [40]) alloc ffi/alloc free ffi/free]
+    (doseq [[mode call] [[:write #(kv/transact *cache* :write (fn [_] nil))]
+                         [:read #(kv/transact *cache* :read (fn [_] nil))]
+                         [:get #(kv/get! *cache* {:k k})]]]
+      (let [failed? (atom false) live (atom #{})]
+        (with-redefs [ffi/alloc (fn [& args]
+                                  ;; Fail the first MDB_val, after the key buffer.
+                                  (if (and (= [lmdb/val-bytes] (vec args))
+                                           (compare-and-set! failed? false true))
+                                    (throw (ex-info "allocation failed" {}))
+                                    (let [p (apply alloc args)] (swap! live conj p) p)))
+                      ffi/free (fn [p] (swap! live disj p) (free p))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"allocation failed" (call)) (str mode)))
+        (is @failed? (str mode))
+        (is (empty? @live) (str "no native memory leaked by a failed " mode))
+        (let [write (future (kv/put! *cache* {:k k :v (byte-array [1])}) :written)]
+          (is (= :written (deref write 5000 :blocked)) (str "writes proceed after a failed " mode)))))
+    (is (= [1] (vec (kv/get! *cache* {:k k}))))))

@@ -38,7 +38,8 @@
        "/" (pct-encode database-name)
        (let [query (cond-> []
                      username (conj (str "user=" (pct-encode username)))
-                     password (conj (str "password=" (pct-encode password))))]
+                     password (conj (str "password=" (pct-encode password)))
+                     true (conj "application_name=grain-event-notifier"))]
          (when (seq query) (str "?" (str/join "&" query))))))
 
 (defn connect
