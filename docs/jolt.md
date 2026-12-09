@@ -94,4 +94,25 @@ Pedestal and SLF4J log lines the Jolt webserver prints.
   the var, so `with-redefs` of that var does not see it. Call through the var
   (`(#'f …)`) where tests observe a function's inner calls.
 - PostgreSQL needs libpq. On macOS Homebrew installs it keg-only, so point
-  the loader at it: `DYLD_FALLBACK_LIBRARY_PATH=$(brew --prefix libpq)/lib`.
+  the loader at it: `DYLD_FALLBACK_LIBRARY_PATH=$(brew --prefix libpq)/lib`. macOS drops `DYLD_*` variables when
+  it starts a system binary such as `nohup` or `env`, so set the variable in
+  the shell that runs `jolt` itself.
+- mulog's `:console-json` publisher (mulog-adv-console) needs Jackson, which
+  Jolt lacks; use `:console` or another publisher.
+
+## Live scenario suite
+
+`scripts/live-test.clj` runs three control-plane nodes in Docker against one
+PostgreSQL and drives them over nREPL: work distribution, graceful and hard
+failover, scaling, a PostgreSQL restart, a network partition, periodic-task
+deduplication, tenant routing, retention, tailing and read-model caching. With
+`CP_TEST_RUNTIME=jolt` the nodes run on Jolt instead of the JVM; the runner
+itself stays on the JVM.
+
+```sh
+CP_TEST_RUNTIME=jolt clojure -M:dev scripts/live-test.clj
+```
+
+The Jolt node is `bases/control-plane-test-base` resolved through
+`scripts/jolt-node/deps.edn` and built by `Dockerfile.cp-test-jolt`. Jolt's
+nREPL server binds loopback only, so the image publishes it with socat.

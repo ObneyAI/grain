@@ -4,13 +4,18 @@
 ;; Parameterized for arbitrary node count. Manages Docker lifecycle.
 ;;
 ;; Usage: clojure -M:dev scripts/live-test.clj
+;; Nodes on Jolt: CP_TEST_RUNTIME=jolt clojure -M:dev scripts/live-test.clj
 ;; Read-model scenarios only: clojure -M:dev scripts/live-test.clj read-models
 
 (require '[nrepl.core :as nrepl])
 (require '[clojure.java.shell :refer [sh]])
 (require '[clojure.string :as str])
 
-(def compose-file "docker-compose.cp-test.yml")
+;; CP_TEST_RUNTIME=jolt runs the nodes on Jolt (Dockerfile.cp-test-jolt).
+(def compose-file
+  (if (= "jolt" (System/getenv "CP_TEST_RUNTIME"))
+    "docker-compose.cp-test-jolt.yml"
+    "docker-compose.cp-test.yml"))
 (def all-ports [7890 7891 7892])
 (def primary-port (first all-ports))
 (def victim-port (last all-ports))

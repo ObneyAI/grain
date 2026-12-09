@@ -1,0 +1,13 @@
+(ns ai.obney.grain.control-plane-test-base.nrepl-server
+  "The node's nREPL server on Jolt. Jolt's server binds loopback only; the
+  Jolt node image forwards the published port to it (see
+  Dockerfile.cp-test-jolt)."
+  (:require [jolt.nrepl :as nrepl]))
+
+(defn start
+  "Start an nREPL server on port. Returns its stop function."
+  [port]
+  (nrepl/start port [] {:port-file nil}))
+
+(defn stop [server]
+  (server))
