@@ -15,6 +15,14 @@
 (ffi/defcfn PQnotifies "PQnotifies" [:pointer] :pointer)
 (ffi/defcfn PQfreemem "PQfreemem" [:pointer] :void)
 (ffi/defcfn PQerrorMessage "PQerrorMessage" [:pointer] :string)
+(ffi/defcfn PQsocket "PQsocket" [:pointer] :int)
+;; poll(2) from libc: waits on the connection's socket instead of sleeping.
+(ffi/defcfn poll-fds "poll" [:pointer :uint :int] :int :blocking)
+
+;; poll.h: struct pollfd { int fd; short events; short revents; }, and POLLIN,
+;; 0x0001 on Linux and macOS alike.
+(def ^:private pollfd-bytes 8)
+(def ^:private POLLIN 1)
 
 ;; libpq-fe.h: typedef struct pgNotify { char *relname; int be_pid;
 ;; char *extra; struct pgNotify *next; } PGnotify;
@@ -55,6 +63,23 @@
   [conn channel]
   (pg/exec (handle conn) (str "LISTEN " channel) [])
   conn)
+
+(defn await-input
+  "Wait up to timeout-ms for conn's socket to have something to read: a
+  notification, or the end of a lost connection, which the next
+  notifications call then reports."
+  [conn timeout-ms]
+  (let [fd (PQsocket (handle conn))]
+    (when (neg? fd)
+      (throw (java.sql.SQLException. "LISTEN connection has no socket")))
+    (let [pollfd (ffi/alloc pollfd-bytes)]
+      (try
+        (ffi/write pollfd :int fd 0)
+        (ffi/write pollfd :short POLLIN 4)
+        ;; -1 (EINTR and the like) is a spurious wakeup; the caller polls again.
+        (poll-fds pollfd 1 (int timeout-ms))
+        nil
+        (finally (ffi/free pollfd))))))
 
 (defn notifications
   "The payloads of the notifications conn has received since the last call,

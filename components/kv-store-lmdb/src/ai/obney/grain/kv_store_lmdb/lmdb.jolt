@@ -8,6 +8,7 @@
 (def MDB_NOTLS 0x200000)
 (def MDB_RDONLY 0x20000)
 (def MDB_CREATE 0x40000)
+(def MDB_RESERVE 0x10000)
 
 (def MDB_FIRST 0)
 (def MDB_LAST 6)
@@ -84,6 +85,11 @@
   (ffi/write val-ptr :size_t n 0)
   (ffi/write val-ptr :pointer data size-t)
   val-ptr)
+
+(defn val-data
+  "The data pointer of the MDB_val at val-ptr."
+  [val-ptr]
+  (ffi/read val-ptr :pointer size-t))
 
 (defn val-bytes-copy
   "Copy the bytes an MDB_val describes into a fresh byte array."

@@ -121,15 +121,14 @@
           (lmdb/val-bytes-copy d-val)))))
 
 (defn- write-value!
+  "Put v under k. MDB_RESERVE has LMDB reserve the value's space in the map
+  and answer where, so v is copied once, straight into it."
   [db txn {:keys [d-val] :as scratch} k ^bytes v]
-  (let [n (alength v)
-        data (ffi/alloc (max 1 n))]
-    (try
-      (ffi/write-array data v)
-      (lmdb/set-val! d-val data n)
-      (lmdb/check! "mdb_put" (lmdb/mdb-put txn db (fill-key! scratch k) d-val 0))
-      true
-      (finally (ffi/free data)))))
+  (let [n (alength v)]
+    (lmdb/set-val! d-val ffi/null n)
+    (lmdb/check! "mdb_put" (lmdb/mdb-put txn db (fill-key! scratch k) d-val lmdb/MDB_RESERVE))
+    (when (pos? n) (ffi/write-array (lmdb/val-data d-val) v))
+    true))
 
 (defn- delete-value! [db txn scratch k]
   (let [rc (lmdb/mdb-del txn db (fill-key! scratch k) 0)]

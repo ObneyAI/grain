@@ -45,8 +45,10 @@
   [conn]
   #?(:jolt (fn []
              (let [payloads (libpq/notifications conn)]
-               (when (empty? payloads) (Thread/sleep 100))
-               payloads))
+               (if (seq payloads)
+                 payloads
+                 (do (libpq/await-input conn 100)
+                     (libpq/notifications conn)))))
      :clj (let [pg-conn (.unwrap conn PGConnection)]
             (fn []
               (map #(.getParameter %) (.getNotifications pg-conn 100))))))

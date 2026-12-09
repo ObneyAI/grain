@@ -170,6 +170,21 @@
           (async/close! sub-chan)
           (pubsub/stop ps-inst))))))
 
+(deftest listener-delivers-without-waiting-out-its-poll-interval
+  (testing "A notification is handed over when it arrives, not at the next 100 ms tick"
+    (let [received (java.util.concurrent.LinkedBlockingQueue.)
+          listener (notifier/start-listener
+                    {:connection-config (:conn (pg-config))
+                     :on-notification #(.put received %)})]
+      (try
+        (let [start (System/nanoTime)]
+          (dotimes [i 20]
+            (notify! (pg-pool) (str "round-" i))
+            (is (= (str "round-" i) (.poll received 5 TimeUnit/SECONDS))))
+          ;; Waiting out a 100 ms interval averages 50 ms a round: about 1 s.
+          (is (< (/ (- (System/nanoTime) start) 1e6) 600)))
+        (finally (notifier/stop-listener listener))))))
+
 ;; =====================================
 ;; Lost listener connection
 ;; =====================================
