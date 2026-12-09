@@ -11,13 +11,11 @@
    SQLiteConfig setups) in your own namespace.
 
    On the JVM a datasource is a HikariCP pool over sqlite-jdbc. On Jolt it is a
-   db.datasource over the native libsqlite3 driver: a connection factory
-   rather than a pool, which runs the same per-connection PRAGMA on every
-   connection it opens."
-  (:require #?@(:jolt [[db.datasource :as ds]
-                       [jdbc.core :as jc]]
-                :clj [[hikari-cp.core :as hikari]
-                      [ai.obney.grain.event-store-v3.interface.write-retry :as retry]])))
+   jolt-lang/db pooled datasource over the native libsqlite3 driver, with the
+   same pool size and the same per-connection PRAGMAs."
+  (:require #?@(:jolt [[db.datasource :as ds]]
+                :clj [[hikari-cp.core :as hikari]])
+            [ai.obney.grain.event-store-v3.interface.write-retry :as retry]))
 
 (def ^:private connection-init-sql
   ;; journal_mode=WAL persists at the database level (set once in
@@ -36,17 +34,16 @@
     (throw (IllegalArgumentException.
             "SQLite datasource requires :database-file (path or \":memory:\")")))
   #?(:jolt
-     (let [datasource (ds/open-datasource (str "sqlite:" database-file))
-           open-connection (jolt.host/ref-get datasource :acquire)]
-       (jolt.host/ref-put! datasource :acquire
-                           (fn []
-                             (let [conn (open-connection)]
-                               ;; sqlite-jdbc gives every JVM connection a
-                               ;; 3000 ms busy timeout; match it.
-                               (jc/execute! conn "PRAGMA busy_timeout = 3000")
-                               (jc/execute! conn connection-init-sql)
-                               conn)))
-       datasource)
+     (let [options (retry/datasource-options config)]
+       (ds/pooled-datasource
+        (str "sqlite:" database-file)
+        (cond-> {:max-size (or (:maximum-pool-size config) 4)
+                 ;; sqlite-jdbc gives every JVM connection a 3000 ms busy
+                 ;; timeout; match it.
+                 :init-sql ["PRAGMA busy_timeout = 3000" connection-init-sql]}
+          (:connection-timeout options) (assoc :acquire-timeout-ms (:connection-timeout options))
+          (contains? options :idle-timeout) (assoc :max-idle-ms (:idle-timeout options))
+          (contains? options :max-lifetime) (assoc :max-lifetime-ms (:max-lifetime options)))))
      :clj
      (hikari/make-datasource
       (-> (retry/datasource-options config)

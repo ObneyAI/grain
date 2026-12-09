@@ -722,6 +722,33 @@
                 (filter #(= "EventStoreConnectionFailure" (:metric/name %)))
                 (mapv :metric/dimensions))))))
 
+;; Allium: PostgresTelemetry.PoolStateIsSampled, on HikariCP (JVM) and
+;; jolt-lang/db's pool (Jolt) alike.
+(deftest pool-state-is-sampled-and-saturation-recorded
+  (let [store (es/start (update (pg-config) :conn assoc :maximum-pool-size 1))
+        metrics (atom [])
+        read! #(into [] (es/read store {:tenant-id *tenant-id*}))]
+    (try
+      (with-redefs [mulog-core/log* (fn [_ event-name pairs]
+                                      (swap! metrics conj (assoc (apply hash-map pairs)
+                                                                 :mulog/event-name event-name)))]
+        (let [held (jdbc/get-connection (get-in store [:state ::pg-core/connection-pool]))]
+          (try
+            (let [waiting (future (read!))]
+              (Thread/sleep 300)
+              ;; This read samples while the first waits for the only connection.
+              (let [sampling (future (read!))]
+                (Thread/sleep 300)
+                (.close held)
+                (is (vector? (deref waiting 10000 ::timeout)))
+                (is (vector? (deref sampling 10000 ::timeout)))))
+            (finally (when-not (.isClosed held) (.close held))))))
+      (let [names (set (keep :metric/name @metrics))]
+        (is (every? names ["PostgresPoolActive" "PostgresPoolIdle" "PostgresPoolPending"])
+            (str "gauges sampled: " (sort (filter #(re-find #"Pool" %) names))))
+        (is (contains? names "PostgresPoolSaturated")))
+      (finally (es/stop store)))))
+
 ;; Allium: store/WriteContention, with the server's own lock timeout (55P03)
 ;; rather than a constructed SQLException.
 (deftest server-lock-timeouts-are-retried-then-reported-busy

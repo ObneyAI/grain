@@ -22,7 +22,7 @@ through an alias that:
 :jolt {:override-deps
        {;; next.jdbc's API over native SQLite and PostgreSQL drivers
         com.github.seancorfield/next.jdbc {:git/url "https://github.com/jolt-lang/db.git"
-                                           :git/sha "8fe8b15ae8f58af967671b20ce6b1a3444d4d4b4"}
+                                           :git/sha "f40d41d99bbd26c91fe1b1cb19d0408ff9f0f8b1"}
         ;; used by clj-uuid
         org.clj-commons/primitive-math {:git/url "https://github.com/jolt-lang/primitive-math.git"
                                         :git/sha "aec7c147d6b88bd7bf5d1000ac46c47eeab8a9ee"}
@@ -71,9 +71,9 @@ Pedestal and SLF4J log lines the Jolt webserver prints.
 | schema-util | `::channel` validates against core.async's `ReadPort`. |
 | fressian-util | jolt-fressian, wire-compatible with the JVM, with the same `grain/odt` and `grain/instant` tags and BigDecimal support. |
 | kv-store-lmdb | liblmdb through `jolt.ffi` (`core.jolt`, `lmdb.jolt`). The database file format is LMDB's, the same on both runtimes. A system liblmdb is used when present; otherwise the `lmdb-native` task extracts the platform build from lmdbjava's native jar, the library the JVM loads, on first use. LMDB conditions raise `ex-info` with `:kv-store/error` (`:map-full`, `:readers-full`) and `:lmdb/rc`. |
-| event-store-sqlite-v3 | jolt-lang/db's `next.jdbc` over libsqlite3. Connections are opened per operation rather than pooled; each gets the 3000 ms busy timeout and the `foreign_keys` pragma that sqlite-jdbc and HikariCP set on the JVM. |
+| event-store-sqlite-v3 | jolt-lang/db's `next.jdbc` over libsqlite3, through its connection pool with the size HikariCP gets on the JVM (4 by default). Each connection gets the 3000 ms busy timeout and the `foreign_keys` pragma, once, as sqlite-jdbc and HikariCP set them on the JVM. Reads stream row by row. |
 | event-store-v3 | Jolt's drivers report no SQLState or SQLite result code, so contention and connection failures are recognised from the error text: SQLite's lock messages, the SQLState in a Postgres error, and libpq's own connection failures, which map to the SQLStates pgjdbc gives them. |
-| event-store-postgres-v3 | jolt-lang/db's `next.jdbc` over libpq. The datasource opens a connection per operation rather than pooling, so there are no pool gauges. Each connection sets libpq's verbose error verbosity, which puts the SQLState in error text. Array parameters bind as vectors. |
+| event-store-postgres-v3 | jolt-lang/db's `next.jdbc` over libpq, through its connection pool, which takes HikariCP's pool options (`maximum-pool-size`, `connection-timeout`, `idle-timeout`, `max-lifetime`) and reports the same pool gauges. Each connection sets libpq's verbose error verbosity once, which puts the SQLState in error text. Reads stream through a cursor. Array parameters bind as vectors. |
 | event-notifier-postgres | LISTEN on a jolt-lang/db connection; notifications are read through libpq (`PQconsumeInput`, `PQnotifies`), polled every 100 ms as on the JVM. |
 | periodic-task | A UNIX cron implementation (`cron.jolt`) replaces cron-utils: five fields, lists, ranges, steps, month and day names, day-of-month or day-of-week as in Vixie cron. It accepts the expressions cron-utils' `CronType/UNIX` accepts and gives the same fire times, across daylight-saving transitions too. |
 | read-model-processor-v2 | RoaringBitmap, `java.util.HexFormat` and `ThreadLocalRandom` stand-ins (`jolt_host.jolt`). The RoaringBitmap stand-in reads and writes Roaring's portable format and produces the same bytes as the JVM for bitmaps without run containers. Key encoding and text search go through `strings.jolt` so keys, their order and search terms match the JVM. Deferred-build ownership reads process start times from `ps`. |

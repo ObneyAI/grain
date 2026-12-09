@@ -26,7 +26,7 @@
         poly/webserver {:local/root "../../components/webserver"}
         obneyai/grain-jolt {:local/root "../../projects/grain-jolt"}}
  :aliases {:jolt {:override-deps {com.github.seancorfield/next.jdbc {:git/url "https://github.com/jolt-lang/db.git"
-                                                                     :git/sha "8fe8b15ae8f58af967671b20ce6b1a3444d4d4b4"}
+                                                                     :git/sha "f40d41d99bbd26c91fe1b1cb19d0408ff9f0f8b1"}
                                   org.clj-commons/primitive-math {:git/url "https://github.com/jolt-lang/primitive-math.git"
                                                                   :git/sha "aec7c147d6b88bd7bf5d1000ac46c47eeab8a9ee"}
                                   org.clojure/tools.logging {:git/url "https://github.com/jolt-lang/logging.git"

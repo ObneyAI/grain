@@ -204,27 +204,19 @@
                              :operation "pool"
                              :outcome "sampled"}))
 
-(defn- sample-hikari-pool! [pool]
-  (when-let [bean (try (.getHikariPoolMXBean pool) (catch Throwable _ nil))]
-    (let [active (.getActiveConnections bean)
-          idle (.getIdleConnections bean)
-          pending (.getThreadsAwaitingConnection bean)
-          total (.getTotalConnections bean)]
-      (emit-pool-gauge! "PostgresPoolActive" active)
-      (emit-pool-gauge! "PostgresPoolIdle" idle)
-      (emit-pool-gauge! "PostgresPoolPending" pending)
-      (when (and (pos? pending) (>= active total))
-        (u/log :metric/metric
-               :metric/name "PostgresPoolSaturated"
-               :metric/value 1
-               :metric/resolution :low
-               :metric/dimensions {:backend "postgres"
-                                   :operation "pool"
-                                   :outcome "saturated"})))))
-
 (defn- sample-pool! [pool]
-  ;; Only a HikariCP pool has gauges; Jolt's datasource is not a pool.
-  #?(:jolt nil :clj (sample-hikari-pool! pool)))
+  (when-let [{:keys [active idle pending total]} (datasource/pool-state pool)]
+    (emit-pool-gauge! "PostgresPoolActive" active)
+    (emit-pool-gauge! "PostgresPoolIdle" idle)
+    (emit-pool-gauge! "PostgresPoolPending" pending)
+    (when (and (pos? pending) (>= active total))
+      (u/log :metric/metric
+             :metric/name "PostgresPoolSaturated"
+             :metric/value 1
+             :metric/resolution :low
+             :metric/dimensions {:backend "postgres"
+                                 :operation "pool"
+                                 :outcome "saturated"}))))
 
 (defn- build-single-query-sql
   "Build WHERE clause and params for a single read query.

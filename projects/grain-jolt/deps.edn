@@ -15,6 +15,6 @@
         io.github.jolt-lang/ring-chez-adapter {:git/url "https://github.com/jolt-lang/ring-chez-adapter.git"
                                                :git/sha "6e9f97ff1ba77bf0414fb7025c848523349ca03e"}
         io.github.jolt-lang/db {:git/url "https://github.com/jolt-lang/db.git"
-                                :git/sha "8fe8b15ae8f58af967671b20ce6b1a3444d4d4b4"}
+                                :git/sha "f40d41d99bbd26c91fe1b1cb19d0408ff9f0f8b1"}
         io.github.jolt-lang/jolt-fressian {:git/url "https://github.com/jolt-lang/jolt-fressian.git"
                                            :git/sha "60d836f5c450b5186005e0ac27a71d1f31898abe"}}}

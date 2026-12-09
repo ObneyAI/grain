@@ -278,11 +278,10 @@ contract PostgresTelemetry {
         -- with backend = postgres.
 
     @invariant PoolStateIsSampled
-        -- When the datasource is a connection pool (HikariCP, on the JVM),
-        -- operations sample active, idle, and pending pool connections.
+        -- Operations sample active, idle, and pending pool connections
+        -- (HikariCP's on the JVM, jolt-lang/db's on Jolt).
         -- Waiting borrowers with every existing connection active additionally
-        -- record PostgresPoolSaturated. A datasource that opens a connection
-        -- per operation (Jolt's) has no pool state and records no pool samples.
+        -- record PostgresPoolSaturated.
 
     @invariant TransactionFailureIsAdditive
         -- A thrown append transaction records PostgresTransactionFailed in
