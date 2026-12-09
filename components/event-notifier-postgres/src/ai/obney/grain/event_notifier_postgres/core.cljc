@@ -1,32 +1,53 @@
 (ns ai.obney.grain.event-notifier-postgres.core
   "Postgres LISTEN/NOTIFY bridge for cross-instance event notification.
    Uses a dedicated JDBC connection (not from the pool) to LISTEN on
-   the grain_events channel."
+   the grain_events channel. On Jolt the connection is jolt-lang/db's, and
+   notifications are read through libpq (see the libpq namespace)."
   (:require [com.brunobonacci.mulog :as u]
             [ai.obney.grain.event-store-v3.interface :as es]
-            [ai.obney.grain.pubsub.interface :as pubsub])
-  (:import [java.sql DriverManager]
-           [org.postgresql PGConnection]))
+            [ai.obney.grain.pubsub.interface :as pubsub]
+            #?@(:jolt [[ai.obney.grain.event-notifier-postgres.libpq :as libpq]]))
+  #?(:clj (:import [java.sql DriverManager]
+                   [org.postgresql PGConnection])))
 
-(defn- make-pg-url
-  [{:keys [server-name port-number database-name]}]
-  (format "jdbc:postgresql://%s:%s/%s" server-name port-number database-name))
+#?(:clj
+   (defn- make-pg-url
+     [{:keys [server-name port-number database-name]}]
+     (format "jdbc:postgresql://%s:%s/%s" server-name port-number database-name)))
 
-(defn- open-listen-connection
-  "Opens a raw JDBC connection and issues LISTEN grain_events."
-  [{:keys [server-name port-number database-name username password] :as config}]
-  (let [url (make-pg-url config)
-        props (doto (java.util.Properties.)
-                (.setProperty "user" username)
-                (.setProperty "password" password))
-        conn (DriverManager/getConnection url props)]
-    ;; Disable auto-commit for LISTEN
-    (.setAutoCommit conn false)
-    (let [stmt (.createStatement conn)]
-      (.execute stmt "LISTEN grain_events")
-      (.close stmt))
-    (.commit conn)
-    conn))
+#?(:jolt
+   (defn- open-listen-connection
+     "Opens a dedicated connection and issues LISTEN grain_events."
+     [config]
+     (libpq/listen! (libpq/connect config) "grain_events"))
+   :clj
+   (defn- open-listen-connection
+     "Opens a raw JDBC connection and issues LISTEN grain_events."
+     [{:keys [server-name port-number database-name username password] :as config}]
+     (let [url (make-pg-url config)
+           props (doto (java.util.Properties.)
+                   (.setProperty "user" username)
+                   (.setProperty "password" password))
+           conn (DriverManager/getConnection url props)]
+       ;; Disable auto-commit for LISTEN
+       (.setAutoCommit conn false)
+       (let [stmt (.createStatement conn)]
+         (.execute stmt "LISTEN grain_events")
+         (.close stmt))
+       (.commit conn)
+       conn)))
+
+(defn- notification-poller
+  "A function returning the payloads of the notifications conn has received,
+  waiting up to 100 ms for one."
+  [conn]
+  #?(:jolt (fn []
+             (let [payloads (libpq/notifications conn)]
+               (when (empty? payloads) (Thread/sleep 100))
+               payloads))
+     :clj (let [pg-conn (.unwrap conn PGConnection)]
+            (fn []
+              (map #(.getParameter %) (.getNotifications pg-conn 100))))))
 
 (defn start-listener
   "Start listening on the grain_events channel.
@@ -37,7 +58,7 @@
    Returns a listener map that can be passed to stop-listener."
   [{:keys [connection-config on-notification]}]
   (let [conn (open-listen-connection connection-config)
-        pg-conn (.unwrap conn PGConnection)
+        poll! (notification-poller conn)
         running (atom true)
         thread (Thread.
                 (fn []
@@ -45,13 +66,11 @@
                   (while @running
                     (try
                       ;; Poll for notifications with 100ms timeout
-                      (let [notifications (.getNotifications pg-conn 100)]
-                        (when notifications
-                          (doseq [n notifications]
-                            (try
-                              (on-notification (.getParameter n))
-                              (catch Throwable t
-                                (u/log ::notification-handler-error :exception t))))))
+                      (doseq [payload (poll!)]
+                        (try
+                          (on-notification payload)
+                          (catch Throwable t
+                            (u/log ::notification-handler-error :exception t))))
                       (catch Throwable t
                         (when @running
                           (u/log ::listener-poll-error :exception t)))))))]

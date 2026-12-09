@@ -61,6 +61,24 @@
                               (.setNextException lock-error)))))))
   (is (false? (retry/sql-contention? :postgres (SQLException. "cancelled" "57014")))))
 
+;; Allium: WriteContention, ConnectionFailureIsDiagnostic. Jolt's libpq driver
+;; reports no SQLState; the store's connections put it in the error text, and
+;; libpq's own connection failures map to the codes pgjdbc reports for them.
+(deftest sql-state-is-read-from-libpq-text-when-the-driver-reports-none
+  (is (= "55P03" (retry/sql-state (SQLException. "pg query failed: ERROR:  55P03: canceling statement due to lock timeout\nLOCATION:  ProcessInterrupts, postgres.c:3365\n"))))
+  (is (= "57014" (retry/sql-state (SQLException. "pg query failed: ERROR:  57014: canceling statement due to statement timeout\n"))))
+  (is (= "08001" (retry/sql-state (SQLException. "pg connect failed: connection to server at \"127.0.0.1\", port 5499 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?\n"))))
+  (is (nil? (retry/sql-state (SQLException. "pg connect failed: connection to server at \"127.0.0.1\", port 5432 failed: FATAL:  password authentication failed for user \"postgres\"\n")))
+      "A server refusal during connect is not a connection-class failure")
+  (is (= "08006" (retry/sql-state (SQLException. "pg query failed: server closed the connection unexpectedly\n\tThis probably means the server terminated abnormally\n"))))
+  (is (= "08003" (retry/sql-state (SQLException. "pg query failed: "))))
+  (is (= "08006" (retry/sql-state (SQLException. "ERROR:  55P03: lock timeout" "08006")))
+      "A driver-reported SQLState wins")
+  (is (nil? (retry/sql-state (SQLException. "database is locked"))))
+  (is (retry/sql-contention? :postgres (SQLException. "pg query failed: ERROR:  55P03: canceling statement due to lock timeout\n")))
+  (is (false? (retry/sql-contention?
+                :postgres (ex-info "append" {} (SQLException. "pg query failed: server closed the connection unexpectedly\n"))))))
+
 (deftest already-interrupted-writer-never-starts-an-attempt
   (let [attempts (atom 0)]
     (.interrupt (Thread/currentThread))

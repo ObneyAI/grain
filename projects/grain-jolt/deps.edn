@@ -3,7 +3,8 @@
 ;; Grain's components declare their JVM dependencies. On Jolt, a library's
 ;; Clojure source loads from the same coordinates and its Java classes do not,
 ;; so the libraries below supply what the JVM classes provided: an HTTP server,
-;; native SQLite, Fressian, java.time zones and formatting, and clojure.spec.
+;; native SQLite and PostgreSQL, Fressian, java.time zones and formatting, and
+;; clojure.spec.
 ;;
 ;; A Jolt application adds this project to its Jolt alias, alongside the
 ;; overrides in docs/jolt.md that replace JVM-only libraries outright.

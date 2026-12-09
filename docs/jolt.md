@@ -13,8 +13,8 @@ the JVM uses, but not its Java classes. An application therefore runs on Jolt
 through an alias that:
 
 1. adds the `grain-jolt` project, which brings the Jolt libraries Grain's
-   components need (HTTP server, native SQLite, Fressian, `java.time`,
-   `clojure.spec`);
+   components need (HTTP server, native SQLite and PostgreSQL, Fressian,
+   `java.time`, `clojure.spec`);
 2. replaces the JVM-only libraries in its dependency tree with their Jolt
    ports, with `:override-deps`.
 
@@ -72,7 +72,9 @@ Pedestal and SLF4J log lines the Jolt webserver prints.
 | fressian-util | jolt-fressian, wire-compatible with the JVM, with the same `grain/odt` and `grain/instant` tags and BigDecimal support. |
 | kv-store-lmdb | liblmdb through `jolt.ffi` (`core.jolt`, `lmdb.jolt`). The database file format is LMDB's, the same on both runtimes. A system liblmdb is used when present; otherwise the `lmdb-native` task extracts the platform build from lmdbjava's native jar, the library the JVM loads, on first use. LMDB conditions raise `ex-info` with `:kv-store/error` (`:map-full`, `:readers-full`) and `:lmdb/rc`. |
 | event-store-sqlite-v3 | jolt-lang/db's `next.jdbc` over libsqlite3. Connections are opened per operation rather than pooled; each gets the 3000 ms busy timeout and the `foreign_keys` pragma that sqlite-jdbc and HikariCP set on the JVM. |
-| event-store-v3 | SQLite lock contention is recognised from the driver's error text when it reports no result code, as Jolt's driver does. |
+| event-store-v3 | Jolt's drivers report no SQLState or SQLite result code, so contention and connection failures are recognised from the error text: SQLite's lock messages, the SQLState in a Postgres error, and libpq's own connection failures, which map to the SQLStates pgjdbc gives them. |
+| event-store-postgres-v3 | jolt-lang/db's `next.jdbc` over libpq. The datasource opens a connection per operation rather than pooling, so there are no pool gauges. Each connection sets libpq's verbose error verbosity, which puts the SQLState in error text. Array parameters bind as vectors. |
+| event-notifier-postgres | LISTEN on a jolt-lang/db connection; notifications are read through libpq (`PQconsumeInput`, `PQnotifies`), polled every 100 ms as on the JVM. |
 | periodic-task | A UNIX cron implementation (`cron.jolt`) replaces cron-utils: five fields, lists, ranges, steps, month and day names, day-of-month or day-of-week as in Vixie cron. It accepts the expressions cron-utils' `CronType/UNIX` accepts and gives the same fire times, across daylight-saving transitions too. |
 | read-model-processor-v2 | RoaringBitmap, `java.util.HexFormat` and `ThreadLocalRandom` stand-ins (`jolt_host.jolt`). The RoaringBitmap stand-in reads and writes Roaring's portable format and produces the same bytes as the JVM for bitmaps without run containers. Key encoding and text search go through `strings.jolt` so keys, their order and search terms match the JVM. Deferred-build ownership reads process start times from `ps`. |
 
@@ -91,4 +93,5 @@ Pedestal and SLF4J log lines the Jolt webserver prints.
 - A self-call inside a `defn` is direct on Jolt, where the JVM goes through
   the var, so `with-redefs` of that var does not see it. Call through the var
   (`(#'f …)`) where tests observe a function's inner calls.
-- The PostgreSQL event store has not been exercised on Jolt.
+- PostgreSQL needs libpq. On macOS Homebrew installs it keg-only, so point
+  the loader at it: `DYLD_FALLBACK_LIBRARY_PATH=$(brew --prefix libpq)/lib`.
