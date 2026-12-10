@@ -51,7 +51,7 @@ runtimes see the same data.
 | `codec` | event-store-v3, fressian-util | Building 1M events with `->event`, which validates its arguments with malli. Fressian encode and decode of 1M stored events, as bulk rates and as a single-event microbenchmark. |
 | `event-store` | event-store-v3 on SQLite and on PostgreSQL | 1M events appended in batches of 1,000, timing only `append`. Then 10,000 single-event appends on top. Then reads: everything, one type in ten, one item by tag, the newest 100 after a position, and `head`. |
 | `read-model` | read-model-processor-v2, query-processor | Over a SQLite store holding the seeded 1M events. Cold builds of a keyed model with 100,000 keys and an index, and of an ordinary model. Warm `value`, `page` and `project` reads, and `process-query` with and without a read-model read. Catching up after 10,000 new events. A restart that reads from LMDB with an empty L1. |
-| `tailer` | event-tailer, pubsub | The seeded 1M events published to pubsub from the first event, until the subscriber has all of them. |
+| `tailer` | event-tailer, pubsub | The seeded 1M events published to pubsub from the first event, until the tailer has published the last. pubsub drops events when it is overloaded, by design, so the number delivered is recorded beside the rate. |
 | `todo-processor` | todo-processor-v2 | The seeded 1M events through a polling processor whose handler does nothing, with one checkpoint per batch. |
 | `command-processor` | command-processor-v2 on SQLite and on PostgreSQL | 1M commands, one after another. Each is validated, handled and appends one event. |
 | `kv-lmdb` | kv-store-lmdb | 1M 100-byte values written in batches of 1,000, 10,000 single writes, 200,000 random reads, and a full scan. |

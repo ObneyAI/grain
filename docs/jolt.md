@@ -22,7 +22,7 @@ through an alias that:
 :jolt {:override-deps
        {;; next.jdbc's API over native SQLite and PostgreSQL drivers
         com.github.seancorfield/next.jdbc {:git/url "https://github.com/jolt-lang/db.git"
-                                           :git/sha "f40d41d99bbd26c91fe1b1cb19d0408ff9f0f8b1"}
+                                           :git/sha "887ad44ce5c4081f1966a8234ae7b7a1d8b0e154"}
         ;; used by clj-uuid
         org.clj-commons/primitive-math {:git/url "https://github.com/jolt-lang/primitive-math.git"
                                         :git/sha "aec7c147d6b88bd7bf5d1000ac46c47eeab8a9ee"}
