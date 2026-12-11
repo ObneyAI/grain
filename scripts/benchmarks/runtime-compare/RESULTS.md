@@ -199,3 +199,28 @@ benchmark on both versions.
 | webserver | text-c1-keepalive | /s | 2,621 | 2,618 | 1.00× | 3,488 | 1.3× |
 | webserver | text-c32-keepalive | /s | 10,415 | 10,947 | 1.05× | 36,271 | 3.3× |
 | webserver | text-c32-new-connections | /s | 8,309 | 9,735 | 1.17× | 21,530 | 2.2× |
+
+## jolt-fressian update, 11 December 2026
+
+On 11 December jolt-fressian was updated again, from `d35a17d` to `4aea2d9`.
+Its wire output is byte-identical to the previous version. It also writes
+`java.lang.Float` as Fressian FLOAT, as the JVM does.
+
+To isolate the effect, the codec benchmark was run on Jolt v0.8.34 at 100,000
+events, alternating three times between the old and new versions. Each
+version's three runs agreed within 3%. The raw results are in
+[`results-2026-12-11-fressian.edn`](results-2026-12-11-fressian.edn).
+
+| Benchmark | Old (`d35a17d`) | New (`4aea2d9`) | Change |
+| --- | ---: | ---: | ---: |
+| Encode one event | 38 µs | 15 µs | 2.5× faster |
+| Decode one event | 33 µs | 16 µs | 2.0× faster |
+| Encode in bulk | 25,500 events/s | 60,300 events/s | 2.4× faster |
+| Decode in bulk | 30,300 events/s | 59,300 events/s | 2.0× faster |
+| Build an event (no Fressian, as a control) | 10,800/s | 10,900/s | unchanged |
+
+The machine was busier than on 10 December, so these numbers are not
+comparable with that day's tables: the control ran 26% slower than on 10
+December. No JVM run accompanied them. jolt-fressian's own measurements put
+encoding and decoding events within about 1.5–2× of the JVM's
+`data.fressian`.
