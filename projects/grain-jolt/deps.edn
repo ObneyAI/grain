@@ -17,4 +17,4 @@
         io.github.jolt-lang/db {:git/url "https://github.com/jolt-lang/db.git"
                                 :git/sha "887ad44ce5c4081f1966a8234ae7b7a1d8b0e154"}
         io.github.jolt-lang/jolt-fressian {:git/url "https://github.com/jolt-lang/jolt-fressian.git"
-                                           :git/sha "d35a17d98ff6450f92dc7ed9517930794602497c"}}}
+                                           :git/sha "4aea2d9ed8f946efff9ce28a6a9b348040e22403"}}}
