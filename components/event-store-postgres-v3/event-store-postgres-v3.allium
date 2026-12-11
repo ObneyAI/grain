@@ -278,7 +278,8 @@ contract PostgresTelemetry {
         -- with backend = postgres.
 
     @invariant PoolStateIsSampled
-        -- Operations sample active, idle, and pending Hikari connections.
+        -- Operations sample active, idle, and pending pool connections
+        -- (HikariCP's on the JVM, jolt-lang/db's on Jolt).
         -- Waiting borrowers with every existing connection active additionally
         -- record PostgresPoolSaturated.
 

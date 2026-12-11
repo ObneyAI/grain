@@ -11,7 +11,6 @@
             [next.jdbc.result-set :as rs]
             [com.brunobonacci.mulog :as u]
             [integrant.core :as ig]
-            [hikari-cp.core :as hikari]
             [cognitect.anomalies :as anom]
             [clojure.string :as string]))
 
@@ -125,19 +124,35 @@
       (throw t))))
 
 (defmethod ig/halt-key! ::connection-pool [_ connection-pool]
-  (hikari/close-datasource connection-pool))
+  (datasource/close-datasource connection-pool))
 
 ;; -------------- ;;
 ;; Data Transform  ;;
 ;; -------------- ;;
 
+;; Array values. pgjdbc binds a Java array parameter and reads an array column
+;; as java.sql.Array; Jolt's libpq driver binds and reads vectors.
+
+(defn- sql-array
+  "xs as an array parameter of element class cls."
+  [cls xs]
+  #?(:jolt (do cls (vec xs))
+     :clj (into-array cls xs)))
+
+(defn- array-values
+  "The elements of an array column value."
+  [array]
+  #?(:jolt (vec array)
+     :clj (vec (.getArray ^java.sql.Array array))))
+
 (defn parse-tags
   "Parse tags from PostgreSQL string array format to set of tuples"
   [tags-array]
   (when tags-array
-    (let [tags-vec (if (instance? org.postgresql.jdbc.PgArray tags-array)
-                     (.getArray tags-array)
-                     tags-array)]
+    (let [tags-vec #?(:jolt tags-array
+                      :clj (if (instance? org.postgresql.jdbc.PgArray tags-array)
+                             (.getArray tags-array)
+                             tags-array))]
       (when (seq tags-vec)
         (->> tags-vec
              (map #(let [[entity-type entity-id] (string/split % #":" 2)]
@@ -154,9 +169,11 @@
   (string/join "," (repeat n "?")))
 
 (defn- ->offset-date-time
-  "Convert a java.sql.Timestamp to java.time.OffsetDateTime (UTC)."
-  [^java.sql.Timestamp ts]
-  (.atOffset (.toInstant ts) java.time.ZoneOffset/UTC))
+  "Convert a timestamptz column value to java.time.OffsetDateTime (UTC): a
+  java.sql.Timestamp from pgjdbc, an OffsetDateTime from Jolt's libpq driver."
+  [ts]
+  #?(:jolt (.withOffsetSameInstant ^java.time.OffsetDateTime ts java.time.ZoneOffset/UTC)
+     :clj (.atOffset (.toInstant ^java.sql.Timestamp ts) java.time.ZoneOffset/UTC)))
 
 (defn transform-row
   "Transform PostgreSQL row to event schema format"
@@ -188,22 +205,18 @@
                              :outcome "sampled"}))
 
 (defn- sample-pool! [pool]
-  (when-let [bean (try (.getHikariPoolMXBean pool) (catch Throwable _ nil))]
-    (let [active (.getActiveConnections bean)
-          idle (.getIdleConnections bean)
-          pending (.getThreadsAwaitingConnection bean)
-          total (.getTotalConnections bean)]
-      (emit-pool-gauge! "PostgresPoolActive" active)
-      (emit-pool-gauge! "PostgresPoolIdle" idle)
-      (emit-pool-gauge! "PostgresPoolPending" pending)
-      (when (and (pos? pending) (>= active total))
-        (u/log :metric/metric
-               :metric/name "PostgresPoolSaturated"
-               :metric/value 1
-               :metric/resolution :low
-               :metric/dimensions {:backend "postgres"
-                                   :operation "pool"
-                                   :outcome "saturated"})))))
+  (when-let [{:keys [active idle pending total]} (datasource/pool-state pool)]
+    (emit-pool-gauge! "PostgresPoolActive" active)
+    (emit-pool-gauge! "PostgresPoolIdle" idle)
+    (emit-pool-gauge! "PostgresPoolPending" pending)
+    (when (and (pos? pending) (>= active total))
+      (u/log :metric/metric
+             :metric/name "PostgresPoolSaturated"
+             :metric/value 1
+             :metric/resolution :low
+             :metric/dimensions {:backend "postgres"
+                                 :operation "pool"
+                                 :outcome "saturated"}))))
 
 (defn- build-single-query-sql
   "Build WHERE clause and params for a single read query.
@@ -213,13 +226,13 @@
    (let [tenant-clause [["tenant_id = ?" tenant-id]]
          tag-clauses (when tags
                        [[(if any-tag? "tags && ?::text[]" "tags @> ?::text[]")
-                         (into-array String
+                         (sql-array String
                                      (map #(str (key-fn (first %)) ":" (second %)) tags))]])
          clauses  (->> (concat tenant-clause
                                tag-clauses
                                [(when types
                                   ["type = ANY(?)"
-                                   (into-array String (mapv #(str ":" (key-fn %)) types))])
+                                   (sql-array String (mapv #(str ":" (key-fn %)) types))])
                                 (when after ["id > ?" after])
                                 (when as-of  ["id <= ?" as-of])])
                        (remove nil?))
@@ -329,7 +342,7 @@
       (:event/id event)
       (:event/timestamp event)
       (str (:event/type event))
-      (into-array
+      (sql-array
        String
        (reduce
         (fn [acc [k v]]
@@ -349,8 +362,9 @@
   [conn tenant-id]
   (some-> (jdbc/execute-one! conn
                              ["SELECT last_event_id FROM grain.tenants WHERE id = ?"
-                              tenant-id])
-          :tenants/last_event_id))
+                              tenant-id]
+                             {:builder-fn rs/as-unqualified-lower-maps})
+          :last_event_id))
 
 (defn- append-once
   [event-store {{:keys [predicate-fn] :as cas} :cas
@@ -424,9 +438,10 @@
 (defn tenants
   [event-store]
   (let [conn (get-in event-store [:state ::connection-pool])
-        rows (jdbc/execute! conn ["SELECT id, last_event_id FROM grain.tenants"])]
+        rows (jdbc/execute! conn ["SELECT id, last_event_id FROM grain.tenants"]
+                            {:builder-fn rs/as-unqualified-lower-maps})]
     (into {}
-          (map (fn [{:tenants/keys [id last_event_id]}]
+          (map (fn [{:keys [id last_event_id]}]
                  [id {:tenant/last-event-id last_event_id}]))
           rows)))
 
@@ -442,9 +457,9 @@
            WHERE tenant_id = ? AND type = ANY(?) AND tags @> ?::text[]
            ORDER BY id"
           compaction/system-tenant-id
-          (into-array String (map str [compaction/policy-activated-type
+          (sql-array String (map str [compaction/policy-activated-type
                                        compaction/policy-deactivated-type]))
-          (into-array String [(str (key-fn (first (compaction/policy-tag event-type)))
+          (sql-array String [(str (key-fn (first (compaction/policy-tag event-type)))
                                    ":" (second (compaction/policy-tag event-type)))])]
          {:builder-fn rs/as-unqualified-lower-maps})))
 
@@ -466,7 +481,7 @@
 
 (defn- keyed-candidate-page
   [conn tenant-id event-type cutoff-time limit tag-names after-id]
-  (let [names (into-array String tag-names)
+  (let [names (sql-array String tag-names)
         key-count (count tag-names)
         ;; The same extraction validates candidates and possible newest events:
         ;; exactly one value for every governed name, ignoring unrelated tags.
@@ -550,11 +565,11 @@
                       "SELECT tx.id, tx.time, tx.type, tx.tags, tx.data, members.selected_ids "
                       "FROM members LEFT JOIN grain.events tx "
                       "ON tx.tenant_id = ? AND tx.id = members.tx_id")
-                 tenant-id (str :grain/tx) (into-array java.util.UUID deleted-ids) tenant-id]
+                 tenant-id (str :grain/tx) (sql-array java.util.UUID deleted-ids) tenant-id]
                 {:builder-fn rs/as-unqualified-lower-maps})
           markers (mapv
                    (fn [row]
-                     (let [selected (vec (.getArray ^java.sql.Array (:selected_ids row)))
+                     (let [selected (array-values (:selected_ids row))
                            marker (when (:id row) (transform-row row))
                            members (:event-ids marker)]
                        (when-not (and (= :grain/tx (:event/type marker)) (set? members)
@@ -571,7 +586,7 @@
                                         (jdbc/execute!
                                          conn
                                          ["SELECT id FROM grain.events WHERE tenant_id = ? AND id = ANY(?::uuid[])"
-                                          tenant-id (into-array java.util.UUID ids)]
+                                          tenant-id (sql-array java.util.UUID ids)]
                                          {:builder-fn rs/as-unqualified-lower-maps}))))
                          (partition-all 5000 other-ids))]
       (into #{} (comp (remove #(some existing (:event-ids %))) (map :event/id)) markers))))

@@ -10,6 +10,7 @@
             [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.schema-util.interface :refer [defschemas]]
             [cognitect.anomalies :as anom]
+            [com.brunobonacci.mulog.core :as mulog-core]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
             [clj-uuid :as uuid])
@@ -706,6 +707,70 @@
     (es/append *event-store* {:tenant-id *tenant-id* :events events})
     (let [read (non-tx-events (read-events {:types #{:test/alpha}}))]
       (is (= 150 (count read))))))
+
+;; Allium: store/ConnectionFailureIsDiagnostic, with a server that cannot be
+;; reached rather than a constructed SQLException.
+(deftest unreachable-server-records-a-connection-failure-at-start
+  (let [metrics (atom [])]
+    (with-redefs [mulog-core/log* (fn [_ event-name pairs]
+                                    (swap! metrics conj (assoc (apply hash-map pairs)
+                                                               :mulog/event-name event-name)))]
+      (is (thrown? Exception
+                   (es/start (update (pg-config) :conn assoc :port-number "1")))))
+    (is (= [{:backend "postgres" :operation "start" :outcome "failed"}]
+           (->> @metrics
+                (filter #(= "EventStoreConnectionFailure" (:metric/name %)))
+                (mapv :metric/dimensions))))))
+
+;; Allium: PostgresTelemetry.PoolStateIsSampled, on HikariCP (JVM) and
+;; jolt-lang/db's pool (Jolt) alike.
+(deftest pool-state-is-sampled-and-saturation-recorded
+  (let [store (es/start (update (pg-config) :conn assoc :maximum-pool-size 1))
+        metrics (atom [])
+        read! #(into [] (es/read store {:tenant-id *tenant-id*}))]
+    (try
+      (with-redefs [mulog-core/log* (fn [_ event-name pairs]
+                                      (swap! metrics conj (assoc (apply hash-map pairs)
+                                                                 :mulog/event-name event-name)))]
+        (let [held (jdbc/get-connection (get-in store [:state ::pg-core/connection-pool]))]
+          (try
+            (let [waiting (future (read!))]
+              (Thread/sleep 300)
+              ;; This read samples while the first waits for the only connection.
+              (let [sampling (future (read!))]
+                (Thread/sleep 300)
+                (.close held)
+                (is (vector? (deref waiting 10000 ::timeout)))
+                (is (vector? (deref sampling 10000 ::timeout)))))
+            (finally (when-not (.isClosed held) (.close held))))))
+      (let [names (set (keep :metric/name @metrics))]
+        (is (every? names ["PostgresPoolActive" "PostgresPoolIdle" "PostgresPoolPending"])
+            (str "gauges sampled: " (sort (filter #(re-find #"Pool" %) names))))
+        (is (contains? names "PostgresPoolSaturated")))
+      (finally (es/stop store)))))
+
+;; Allium: store/WriteContention, with the server's own lock timeout (55P03)
+;; rather than a constructed SQLException.
+(deftest server-lock-timeouts-are-retried-then-reported-busy
+  (let [store (es/start (update (pg-config) :conn assoc
+                                :write-lock-timeout-ms 200 :write-max-retries 2
+                                :write-retry-backoff-ms 50 :write-retry-max-backoff-ms 100))
+        append! #(es/append store {:tenant-id *tenant-id*
+                                   :events [(es/->event {:type :test/alpha :tags #{} :body {}})]})
+        lock-key (pg-core/tenant-lock-key *tenant-id*)]
+    (try
+      (with-open [holder (jdbc/get-connection (pg-pool))]
+        (jdbc/execute! holder ["SELECT pg_advisory_lock(?)" lock-key])
+        (let [result (append!)]
+          (is (= ::anom/busy (::anom/category result)))
+          (is (= 3 (:event-store/attempts result))))
+        (let [release (future (Thread/sleep 300)
+                              (jdbc/execute! holder ["SELECT pg_advisory_unlock(?)" lock-key]))
+              result (append!)]
+          @release
+          (is (nil? (::anom/category result)))
+          (is (= 1 (count (non-tx-events (into [] (es/read store {:tenant-id *tenant-id*}))))))))
+      (finally (es/stop store)))))
 
 (deftest concurrent-appends
   (let [store *event-store*

@@ -1,0 +1,20 @@
+;; Runtime support for running Grain on Jolt (Clojure on Chez Scheme).
+;;
+;; Grain's components declare their JVM dependencies. On Jolt, a library's
+;; Clojure source loads from the same coordinates and its Java classes do not,
+;; so the libraries below supply what the JVM classes provided: an HTTP server,
+;; native SQLite and PostgreSQL, Fressian, java.time zones and formatting, and
+;; clojure.spec.
+;;
+;; A Jolt application adds this project to its Jolt alias, alongside the
+;; overrides in docs/jolt.md that replace JVM-only libraries outright.
+{:paths []
+ :deps {org.clojure/spec.alpha {:mvn/version "0.5.238"}
+        io.github.jolt-lang/time {:git/url "https://github.com/jolt-lang/time.git"
+                                  :git/sha "f5f94685c510076594c17f39b8c51d652b0837d8"}
+        io.github.jolt-lang/ring-chez-adapter {:git/url "https://github.com/jolt-lang/ring-chez-adapter.git"
+                                               :git/sha "e00375f4e943bf52d63d67c1652ae13f346a705c"}
+        io.github.jolt-lang/db {:git/url "https://github.com/jolt-lang/db.git"
+                                :git/sha "887ad44ce5c4081f1966a8234ae7b7a1d8b0e154"}
+        io.github.jolt-lang/jolt-fressian {:git/url "https://github.com/jolt-lang/jolt-fressian.git"
+                                           :git/sha "4aea2d9ed8f946efff9ce28a6a9b348040e22403"}}}

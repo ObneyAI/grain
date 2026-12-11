@@ -1,0 +1,29 @@
+# The control-plane live-test node (Dockerfile.cp-test) on Jolt instead of the JVM.
+# Used by docker-compose.cp-test-jolt.yml: CP_TEST_RUNTIME=jolt scripts/live-test.clj
+FROM ubuntu:24.04
+
+ARG JOLT_VERSION=0.8.34
+ARG TARGETARCH
+
+# git and curl fetch the node's dependencies; libpq, liblmdb and libsqlite3 are
+# the native libraries Grain binds on Jolt; socat publishes the nREPL server.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl git unzip \
+      libpq5 liblmdb0 libsqlite3-0 socat && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+RUN arch=$(case "$TARGETARCH" in arm64) echo aarch64;; *) echo x86_64;; esac) && \
+    curl -fsSL -o /tmp/jolt.tgz \
+      https://github.com/jolt-lang/jolt/releases/download/v${JOLT_VERSION}/jolt-v${JOLT_VERSION}-${arch}-linux.tar.gz && \
+    tar xzf /tmp/jolt.tgz -C /opt && rm /tmp/jolt.tgz && \
+    ln -s /opt/jolt-v${JOLT_VERSION}-${arch}-linux/jolt /usr/local/bin/jolt
+
+WORKDIR /app
+COPY . .
+
+WORKDIR /app/scripts/jolt-node
+RUN jolt -A:jolt -P
+
+# Jolt's nREPL server binds loopback only. It listens on NREPL_PORT + 10000 and
+# socat publishes it on NREPL_PORT, where live-test.clj connects.
+CMD ["sh", "-c", "socat TCP-LISTEN:${NREPL_PORT},fork,reuseaddr TCP:127.0.0.1:$((NREPL_PORT + 10000)) & NREPL_PORT=$((NREPL_PORT + 10000)) exec jolt -M:jolt"]

@@ -1,0 +1,164 @@
+(ns ai.obney.grain.webserver.jolt.server
+  "Serves a Pedestal service map on Jolt.
+
+  Pedestal normally reaches HTTP through a servlet container. Jolt has no
+  servlet API, so this namespace supplies the two seams Pedestal leaves open:
+  a chain provider that turns the service map's interceptors into a Ring
+  handler, and a server function that runs that handler on Jolt's Ring adapter.
+  The chain runs exactly as it does under a servlet container: the same
+  terminator, error handling and response semantics, with Ring requests and
+  responses at the edges."
+  (:require [ai.obney.grain.webserver.jolt.pedestal-host]
+            [clojure.core.async :as async]
+            [clojure.core.async.impl.protocols :as async-protocols]
+            [io.pedestal.http :as http]
+            [io.pedestal.interceptor :refer [interceptor]]
+            [io.pedestal.interceptor.chain :as chain]
+            [io.pedestal.log :as log]
+            [ring-chez.adapter :as adapter]
+            [ring.core.protocols :as ring-protocols]))
+
+(defn- terminate-when-response
+  "Pedestal's servlet terminator: stop the enter stage once an interceptor
+  attaches a valid response."
+  [{:keys [response]}]
+  (cond
+    (nil? response) false
+
+    (not (map? response))
+    (throw (ex-info "Interceptor attached a :response that is not a map"
+                    {:response response}))
+
+    (not (and (int? (:status response)) (pos? (:status response))))
+    (throw (ex-info "Response map must have positive integer value for :status"
+                    {:response response}))
+
+    :else true))
+
+(defn- channel? [x]
+  (satisfies? async-protocols/ReadPort x))
+
+(defn- default-content-type
+  "The Content-Type Pedestal's servlet layer gives a body that names none."
+  [body]
+  (cond
+    (string? body) "text/plain"
+    (bytes? body) "application/octet-stream"
+    (instance? java.io.File body) "application/octet-stream"
+    (instance? java.io.InputStream body) "application/octet-stream"
+    (channel? body) nil
+    (fn? body) nil
+    (coll? body) "application/edn"
+    :else nil))
+
+(defn- writable-body
+  "Translates a Pedestal response body into one the Ring adapter writes the
+  same way the servlet layer would."
+  [body]
+  (cond
+    (or (nil? body) (string? body) (bytes? body) (channel? body)
+        (instance? java.io.File body) (instance? java.io.InputStream body))
+    body
+
+    (fn? body)
+    (reify ring-protocols/StreamableResponseBody
+      (write-body-to-stream [_ _ output-stream]
+        (try
+          (body output-stream)
+          (finally (.close output-stream)))))
+
+    (coll? body) (pr-str body)
+    :else (str body)))
+
+(defn- header-values
+  "Ring allows a header's value to be a string or a seq of strings (several
+  Set-Cookie headers, say); the adapter writes one line per element of a
+  vector, so every seq becomes one."
+  [headers]
+  (persistent!
+   (reduce-kv (fn [acc k v] (assoc! acc k (if (and (sequential? v) (not (vector? v))) (vec v) v)))
+              (transient {})
+              headers)))
+
+(defn- ring-response [{:keys [headers body] :as response}]
+  (let [headers (header-values (or headers {}))
+        content-type (or (get headers "Content-Type") (default-content-type body))]
+    (assoc response
+           :body (writable-body body)
+           :headers (cond-> headers content-type (assoc "Content-Type" content-type)))))
+
+(defn- error-response [message]
+  {:status 500 :headers {"Content-Type" "text/plain"} :body message})
+
+(defn- pedestal-request
+  "Pedestal's request map over the adapter's Ring request."
+  [request]
+  (assoc request
+         :path-info (:uri request)
+         :context-path ""
+         :async-supported? true
+         :content-type (get-in request [:headers "content-type"])
+         :content-length (some-> (get-in request [:headers "content-length"]) parse-long)))
+
+(defn- responder
+  "The outermost interceptor: hands the final response to the waiting
+  connection, and turns an uncaught error into a 500 as the servlet layer's
+  stylobate and ring-response interceptors do."
+  [result]
+  (interceptor
+   {:name ::responder
+    :leave (fn [context]
+             (deliver result (or (:response context)
+                                 (error-response "Internal server error: no response")))
+             context)
+    :error (fn [context exception]
+             (log/error :msg "Uncaught exception in interceptor chain"
+                        :exception exception)
+             (deliver result (error-response "Internal server error: exception"))
+             context)}))
+
+(defn handler
+  "A Ring handler that runs `interceptors` for each request."
+  [interceptors initial-context]
+  (let [initial-context (chain/terminate-when (or initial-context {}) terminate-when-response)]
+    (fn [request]
+      (let [result (promise)]
+        (chain/execute (assoc initial-context :request (pedestal-request request))
+                       (into [(responder result)] interceptors))
+        (ring-response @result)))))
+
+(defn chain-provider
+  "Pedestal ::http/chain-provider: binds the service map's interceptors into a
+  Ring handler under ::handler."
+  [service-map]
+  (assoc service-map ::handler
+         (handler (::http/interceptors service-map)
+                  (::http/initial-context service-map))))
+
+(defn server
+  "Pedestal ::http/type function: a server map whose start/stop functions run
+  the provided handler on Jolt's Ring adapter."
+  [service-map {:keys [host port join? container-options]}]
+  (let [running (atom nil)
+        stopped (promise)]
+    {:server running
+     :start-fn (fn []
+                 (reset! running
+                         (adapter/run-server (::handler service-map)
+                                             (merge {:strategy :fibers}
+                                                    container-options
+                                                    {:host (or host "localhost")
+                                                     :port (or port 8080)})))
+                 (when join? @stopped)
+                 running)
+     :stop-fn (fn []
+                (when-let [server @running]
+                  (adapter/stop-server server)
+                  (reset! running nil))
+                (deliver stopped true)
+                running)}))
+
+(defn bound-port
+  "The port a started server listens on, including an ephemeral one."
+  [server-map]
+  (some-> server-map ::http/server deref :port))

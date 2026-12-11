@@ -61,7 +61,8 @@
             [clojure.data.json :as json]
             [clojure.set :as set]
             [clojure.core.async :as async]
-            [clojure.core.async.impl.protocols :as async-protocols]
+            #?@(:jolt [[ai.obney.grain.datastar.jolt-channels :as jolt-channels]]
+                :clj [[clojure.core.async.impl.protocols :as async-protocols]])
             [clojure.string :as string]
             [io.pedestal.http.sse :as sse]
             [ai.obney.grain.query-processor.interface :as qp]
@@ -76,6 +77,12 @@
             [malli.core :as mc]
             [malli.transform :as mt]
             [com.brunobonacci.mulog :as u]))
+
+(defn- channel-closed?
+  "True once the core.async channel `ch` has been closed."
+  [ch]
+  #?(:jolt (jolt-channels/closed? ch)
+     :clj (async-protocols/closed? ch)))
 
 (def default-action-path
   "Default command action endpoint emitted as the reserved __grainAction signal."
@@ -481,8 +488,8 @@
         decoded-query (decode-json-query raw-query)
         query-context (merge context additional-context {:query decoded-query})
         disconnect-ch (or (::disconnect-ch sse-ctx) (async/chan))
-        stopped? #(or (async-protocols/closed? event-ch)
-                      (async-protocols/closed? disconnect-ch))]
+        stopped? #(or (channel-closed? event-ch)
+                      (channel-closed? disconnect-ch))]
     (try
       (if-not interval-ms
         ;; One-shot mode: render once and close
@@ -685,7 +692,7 @@
         event-tailer (:event-tailer initial-context)
         event-filter-fn (resolve-event-filter tenant-id matches? context-atom)
         sub-chan (subscribe-to-events event-pubsub event-types event-filter-fn)
-        stopped? #(some async-protocols/closed? [disconnect-ch signal-ch sub-chan event-ch])]
+        stopped? #(some channel-closed? [disconnect-ch signal-ch sub-chan event-ch])]
     (try
       (swap! active-stream-contexts assoc session-key
              {:context-atom context-atom :signal-ch signal-ch :event-ch event-ch
@@ -816,10 +823,10 @@
         ;; event-ch closes when the browser disconnects (page navigation);
         ;; signal-ch closes when the event loop's finally block runs.
         existing (when (and existing
-                            (not (async-protocols/closed? (:signal-ch existing)))
-                            (not (async-protocols/closed? (:event-ch existing)))
+                            (not (channel-closed? (:signal-ch existing)))
+                            (not (channel-closed? (:event-ch existing)))
                             (or (nil? (:disconnect-ch existing))
-                                (not (async-protocols/closed? (:disconnect-ch existing)))))
+                                (not (channel-closed? (:disconnect-ch existing)))))
                    existing)]
     (if existing
       ;; Update existing SSE's context with new signals (from :query-params, already parsed by interceptor)

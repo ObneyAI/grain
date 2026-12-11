@@ -1,0 +1,443 @@
+(ns ai.obney.grain.read-model-processor-v2.jolt-host
+  "Jolt stand-ins for the Java classes the read-model processor uses that Jolt
+  does not provide: org.roaringbitmap.RoaringBitmap, java.util.HexFormat and
+  java.util.concurrent.ThreadLocalRandom. Loaded on the first reference to
+  any of them through :jolt/provides in this component's deps.edn.
+
+  RoaringBitmap covers the surface core.clj uses: add, remove, contains, or,
+  andNot, isEmpty, getCardinality, toArray, removeRunCompression,
+  serializedSizeInBytes, serialize, deserialize, the static andCardinality,
+  and value equality; and for tests, range add and the static bitmapOf. It keeps
+  Roaring's containers (a sorted array of at most 4096 values, or a 1024-word
+  bitset, per 65536-value block) and reads and writes Roaring's portable
+  serialization format, so a bitmap without run containers serializes to the
+  same bytes as on the JVM, and run containers written there deserialize here."
+  (:require [clojure.string :as string])
+  (:import [java.nio ByteBuffer]))
+
+;; --- containers ------------------------------------------------------------------
+;; A container holds the low 16 bits of the values in one 65536-value block:
+;;   {:a int[] :n n}         n <= 4096 sorted values in a[0, n); a may have room
+;;                           to grow, so appending is amortized constant time
+;;   {:words long[1024] :n n} a bitset, for n > 4096
+;; as Roaring switches between them. A bitmap owns its containers and updates
+;; them in place; a container taken from another bitmap is copied first.
+
+(def ^:private max-array 4096)
+
+(defn- words? [c] (some? (:words c)))
+
+(defn- popcount ^long [^longs words]
+  (loop [i 0 n 0]
+    (if (= i 1024) n (recur (inc i) (+ n (Long/bitCount (aget words i)))))))
+
+(defn- words-contains? [^longs words v]
+  (not (zero? (bit-and (aget words (bit-shift-right v 6)) (bit-shift-left 1 (bit-and v 63))))))
+
+(defn- set-bit! [^longs words v]
+  (let [w (bit-shift-right v 6)]
+    (aset words w (bit-or (aget words w) (bit-shift-left 1 (bit-and v 63))))))
+
+(defn- clear-bit! [^longs words v]
+  (let [w (bit-shift-right v 6)]
+    (aset words w (bit-and (aget words w) (bit-not (bit-shift-left 1 (bit-and v 63)))))))
+
+(defn- array->words ^longs [^ints a n]
+  (let [words (long-array 1024)]
+    (dotimes [i n] (set-bit! words (aget a i)))
+    words))
+
+(defn- words->array ^ints [^longs words n]
+  (let [out (int-array n)]
+    (loop [w 0 j 0]
+      (if (= w 1024)
+        out
+        (let [j (loop [bits (aget words w) j j]
+                  (if (zero? bits)
+                    j
+                    (do (aset out j (int (+ (* w 64) (Long/numberOfTrailingZeros bits))))
+                        (recur (bit-and bits (unchecked-dec bits)) (inc j)))))]
+          (recur (inc w) j))))))
+
+(defn- array-container [^ints a n] {:a a :n n})
+
+(defn- from-words
+  "The container for a bitset holding n values: nil when empty, an array at or
+  below 4096."
+  [^longs words n]
+  (cond (zero? n) nil
+        (<= n max-array) (array-container (words->array words n) n)
+        :else {:words words :n n}))
+
+(defn- normalize [^longs words] (from-words words (popcount words)))
+
+(defn- copy-ints ^ints [^ints a n]
+  (let [out (int-array n)] (System/arraycopy a 0 out 0 n) out))
+
+(defn- copy-container [c]
+  (when c
+    (if (words? c)
+      {:words (aclone ^longs (:words c)) :n (:n c)}
+      (array-container (copy-ints (:a c) (:n c)) (:n c)))))
+
+(defn- index-of
+  "Binary search of a[0, n): the index of v, or -(insertion point)-1."
+  ^long [^ints a n v]
+  (loop [lo 0 hi (dec n)]
+    (if (> lo hi)
+      (- (inc lo))
+      (let [mid (unsigned-bit-shift-right (+ lo hi) 1)
+            m (aget a mid)]
+        (cond (< m v) (recur (inc mid) hi)
+              (> m v) (recur lo (dec mid))
+              :else mid)))))
+
+(defn- c-cardinality ^long [c] (:n c))
+
+(defn- c-contains? [c v]
+  (if (words? c) (words-contains? (:words c) v) (>= (index-of (:a c) (:n c) v) 0)))
+
+(defn- c-add [c v]
+  (cond
+    (nil? c) (let [a (int-array 4)] (aset a 0 (int v)) (array-container a 1))
+    (words? c) (if (words-contains? (:words c) v)
+                 c
+                 (do (set-bit! (:words c) v) {:words (:words c) :n (inc (:n c))}))
+    :else
+    (let [^ints a (:a c) n (:n c) i (index-of a n v)]
+      (cond
+        (>= i 0) c
+        (= n max-array) (let [words (array->words a n)] (set-bit! words v) {:words words :n (inc n)})
+        :else
+        (let [at (- (inc i))
+              ^ints out (if (< n (alength a))
+                          a
+                          (let [grown (int-array (min max-array (* 2 n)))]
+                            (System/arraycopy a 0 grown 0 at)
+                            grown))]
+          ;; Shift [at, n) up one (arraycopy handles the overlap), then insert.
+          (System/arraycopy a at out (inc at) (- n at))
+          (aset out at (int v))
+          (array-container out (inc n)))))))
+
+(defn- c-remove [c v]
+  (cond
+    (nil? c) nil
+    (words? c) (if-not (words-contains? (:words c) v)
+                 c
+                 (do (clear-bit! (:words c) v) (from-words (:words c) (dec (:n c)))))
+    :else
+    (let [^ints a (:a c) n (:n c) i (index-of a n v)]
+      (cond (neg? i) c
+            (= 1 n) nil
+            :else (do (System/arraycopy a (inc i) a i (- n i 1))
+                      (array-container a (dec n)))))))
+
+(defn- merge-arrays
+  "The sorted union of two array containers."
+  [x y]
+  (let [^ints a (:a x) na (:n x) ^ints b (:a y) nb (:n y)
+        out (int-array (+ na nb))]
+    (loop [i 0 j 0 k 0]
+      (cond
+        (and (< i na) (< j nb))
+        (let [u (aget a i) v (aget b j)]
+          (cond (< u v) (do (aset out k u) (recur (inc i) j (inc k)))
+                (> u v) (do (aset out k v) (recur i (inc j) (inc k)))
+                :else (do (aset out k u) (recur (inc i) (inc j) (inc k)))))
+        (< i na) (do (aset out k (aget a i)) (recur (inc i) j (inc k)))
+        (< j nb) (do (aset out k (aget b j)) (recur i (inc j) (inc k)))
+        :else (if (<= k max-array)
+                (array-container out k)
+                {:words (array->words out k) :n k})))))
+
+(defn- c-or
+  "a (owned by the caller, or nil) with b's values added. b is not changed or
+  shared."
+  [a b]
+  (cond
+    (nil? b) a
+    (nil? a) (copy-container b)
+    (identical? a b) a
+    (and (words? a) (words? b))
+    (let [^longs x (:words a) ^longs y (:words b)]
+      (dotimes [i 1024] (aset x i (bit-or (aget x i) (aget y i))))
+      {:words x :n (popcount x)})
+    (words? a)
+    (let [^longs x (:words a) ^ints vs (:a b)]
+      (dotimes [i (:n b)] (set-bit! x (aget vs i)))
+      {:words x :n (popcount x)})
+    (words? b)
+    (let [x (aclone ^longs (:words b)) ^ints vs (:a a)]
+      (dotimes [i (:n a)] (set-bit! x (aget vs i)))
+      {:words x :n (popcount x)})
+    :else (merge-arrays a b)))
+
+(defn- c-and-not
+  "a (owned by the caller, or nil) without b's values."
+  [a b]
+  (cond
+    (or (nil? a) (nil? b)) a
+    (identical? a b) nil
+    (words? a)
+    (let [^longs x (:words a)]
+      (if (words? b)
+        (let [^longs y (:words b)] (dotimes [i 1024] (aset x i (bit-and (aget x i) (bit-not (aget y i))))))
+        (let [^ints vs (:a b)] (dotimes [i (:n b)] (clear-bit! x (aget vs i)))))
+      (normalize x))
+    :else
+    (let [^ints vs (:a a) n (:n a)
+          kept (loop [i 0 k 0]
+                 (if (= i n)
+                   k
+                   (let [v (aget vs i)]
+                     (if (c-contains? b v)
+                       (recur (inc i) k)
+                       (do (aset vs k v) (recur (inc i) (inc k)))))))]
+      (when (pos? kept) (array-container vs kept)))))
+
+(defn- c-and-cardinality ^long [a b]
+  (cond (or (nil? a) (nil? b)) 0
+        (not (words? a)) (let [^ints vs (:a a) n (:n a)]
+                           (loop [i 0 k 0] (if (= i n) k (recur (inc i) (if (c-contains? b (aget vs i)) (inc k) k)))))
+        (not (words? b)) (c-and-cardinality b a)
+        :else (let [^longs x (:words a) ^longs y (:words b)]
+                (loop [i 0 k 0] (if (= i 1024) k (recur (inc i) (+ k (Long/bitCount (bit-and (aget x i) (aget y i))))))))))
+
+(defn- c-values
+  "The container's values, ascending, in a new array."
+  ^ints [c]
+  (if (words? c) (words->array (:words c) (:n c)) (copy-ints (:a c) (:n c))))
+
+;; --- portable serialization ------------------------------------------------------
+
+(def ^:private serial-cookie-no-run 12346)
+(def ^:private serial-cookie 12347)
+(def ^:private no-offset-threshold 4)
+
+(defn- c-serialized-size ^long [c]
+  (if (words? c) 8192 (* 2 (:n c))))
+
+(defn- put-u16! [^bytes out ^long at v]
+  (aset out at (unchecked-byte v))
+  (aset out (inc at) (unchecked-byte (bit-shift-right v 8))))
+
+(defn- put-i32! [^bytes out ^long at v]
+  (dotimes [i 4] (aset out (+ at i) (unchecked-byte (bit-shift-right v (* 8 i))))))
+
+(defn- put-i64! [^bytes out ^long at v]
+  (dotimes [i 8] (aset out (+ at i) (unchecked-byte (bit-shift-right v (* 8 i))))))
+
+(defn- u16 ^long [^bytes in ^long at]
+  (bit-or (bit-and 0xff (aget in at)) (bit-shift-left (bit-and 0xff (aget in (inc at))) 8)))
+
+(defn- i32 ^long [^bytes in ^long at]
+  (unchecked-int (bit-or (u16 in at) (bit-shift-left (u16 in (+ at 2)) 16))))
+
+(defn- i64 ^long [^bytes in ^long at]
+  (loop [i 7 v 0]
+    (if (neg? i) v (recur (dec i) (bit-or (bit-shift-left v 8) (bit-and 0xff (aget in (+ at i))))))))
+
+(defn- serialized-size ^long [containers]
+  (+ 8 (* 8 (count containers)) (reduce + 0 (map c-serialized-size (vals containers)))))
+
+(defn- serialize-bytes ^bytes [containers]
+  (let [size (count containers)
+        out (byte-array (serialized-size containers))
+        header (+ 8 (* 8 size))]
+    (put-i32! out 0 serial-cookie-no-run)
+    (put-i32! out 4 size)
+    (loop [[[k c] & more] (seq containers) i 0 offset header]
+      (when c
+        (put-u16! out (+ 8 (* 4 i)) k)
+        (put-u16! out (+ 10 (* 4 i)) (dec (c-cardinality c)))
+        (put-i32! out (+ 8 (* 4 size) (* 4 i)) offset)
+        (if (words? c)
+          (let [^longs words (:words c)]
+            (dotimes [w 1024] (put-i64! out (+ offset (* 8 w)) (aget words w))))
+          (let [^ints a (:a c)]
+            (dotimes [j (:n c)] (put-u16! out (+ offset (* 2 j)) (aget a j)))))
+        (recur more (inc i) (+ offset (c-serialized-size c)))))
+    out))
+
+(defn- deserialize-bytes
+  "Containers from a portable-format Roaring bitmap, as a sorted map."
+  [^bytes in]
+  (let [cookie (i32 in 0)
+        runs? (= serial-cookie (bit-and cookie 0xffff))
+        _ (when-not (or runs? (= cookie serial-cookie-no-run))
+            (throw (java.io.IOException. "I failed to find a valid cookie.")))
+        size (if runs? (inc (unsigned-bit-shift-right cookie 16)) (i32 in 4))
+        run-flags-at (if runs? 4 8)
+        run? (fn [i] (and runs? (not (zero? (bit-and (aget in (+ run-flags-at (quot i 8)))
+                                                     (bit-shift-left 1 (rem i 8)))))))
+        descriptive (+ run-flags-at (if runs? (quot (+ size 7) 8) 0))
+        offsets? (or (not runs?) (>= size no-offset-threshold))]
+    (loop [i 0 at (+ descriptive (* 4 size) (if offsets? (* 4 size) 0)) containers (sorted-map)]
+      (if (= i size)
+        containers
+        (let [k (u16 in (+ descriptive (* 4 i)))
+              card (inc (u16 in (+ descriptive (* 4 i) 2)))]
+          (cond
+            (run? i)
+            (let [runs (u16 in at)
+                  words (long-array 1024)]
+              (dotimes [r runs]
+                (let [start (u16 in (+ at 2 (* 4 r)))
+                      length (u16 in (+ at 4 (* 4 r)))]
+                  (doseq [v (range start (+ start length 1))]
+                    (let [w (bit-shift-right v 6)]
+                      (aset words w (bit-or (aget words w) (bit-shift-left 1 (bit-and v 63))))))))
+              (recur (inc i) (+ at 2 (* 4 runs)) (assoc containers k (normalize words))))
+
+            (> card max-array)
+            (let [words (long-array 1024)]
+              (dotimes [w 1024] (aset words w (i64 in (+ at (* 8 w)))))
+              (recur (inc i) (+ at 8192) (assoc containers k {:words words :n card})))
+
+            :else
+            (let [a (int-array card)]
+              (dotimes [j card] (aset a j (int (u16 in (+ at (* 2 j))))))
+              (recur (inc i) (+ at (* 2 card)) (assoc containers k (array-container a card))))))))))
+
+;; --- RoaringBitmap ---------------------------------------------------------------
+
+(definterface IRoaringBitmap
+  (add [x])
+  (add [start end])
+  (remove [x])
+  (contains [x])
+  (or [other])
+  (andNot [other])
+  (isEmpty [])
+  (getCardinality [])
+  (toArray [])
+  (removeRunCompression [])
+  (serializedSizeInBytes [])
+  (serialize [out])
+  (deserialize [in])
+  (containers []))
+
+(defn- high ^long [x] (unsigned-bit-shift-right (bit-and x 0xffffffff) 16))
+(defn- low ^long [x] (bit-and x 0xffff))
+
+(defn- update-container [containers k c]
+  (if c (assoc containers k c) (dissoc containers k)))
+
+(defn- container-values [containers]
+  (mapv (fn [[k c]] [k (vec (c-values c))]) containers))
+
+(deftype RoaringBitmap [^:volatile-mutable cs]
+  IRoaringBitmap
+  (add [_ x]
+    (let [k (high x)] (set! cs (update-container cs k (c-add (get cs k) (low x))))) nil)
+  (add [this start end]
+    ;; Roaring's add(long rangeStart, long rangeEnd): [start, end).
+    (loop [x (long start)]
+      (when (< x (long end)) (.add this x) (recur (inc x))))
+    nil)
+  (remove [_ x]
+    (let [k (high x)] (set! cs (update-container cs k (c-remove (get cs k) (low x))))) nil)
+  (contains [_ x]
+    (let [c (get cs (high x))] (boolean (and c (c-contains? c (low x))))))
+  (or [_ other]
+    (set! cs (reduce-kv (fn [acc k c] (update-container acc k (c-or (get acc k) c)))
+                        cs (.containers ^RoaringBitmap other)))
+    nil)
+  (andNot [_ other]
+    (let [theirs (.containers ^RoaringBitmap other)]
+      (set! cs (reduce-kv (fn [acc k c] (if-let [o (get theirs k)] (update-container acc k (c-and-not c o)) acc))
+                          cs cs)))
+    nil)
+  (isEmpty [_] (empty? cs))
+  (getCardinality [_] (reduce + 0 (map c-cardinality (vals cs))))
+  (toArray [_]
+    (int-array (for [[k c] cs v (c-values c)] (unchecked-int (+ (* k 65536) v)))))
+  (removeRunCompression [_] false)
+  (serializedSizeInBytes [_] (int (serialized-size cs)))
+  (serialize [_ out] (.put ^ByteBuffer out (serialize-bytes cs)) nil)
+  (deserialize [_ in]
+    (let [^ByteBuffer in in
+          raw (byte-array (.remaining in))]
+      (.get in raw)
+      (set! cs (deserialize-bytes raw)))
+    nil)
+  (containers [_] cs)
+  Object
+  (equals [this other]
+    (or (identical? this other)
+        (and (instance? RoaringBitmap other)
+             (= (container-values cs) (container-values (.containers ^RoaringBitmap other))))))
+  (hashCode [_] (hash (container-values cs)))
+  (toString [_] (str "{" (string/join "," (for [[k c] cs v (c-values c)] (+ (* k 65536) v))) "}")))
+
+(defn and-cardinality [^RoaringBitmap a ^RoaringBitmap b]
+  (let [x (.containers a) y (.containers b)]
+    (reduce-kv (fn [n k c] (+ n (c-and-cardinality c (get y k)))) 0 x)))
+
+(defn bitmap-of
+  "RoaringBitmap.bitmapOf(int...): a bitmap of the given values."
+  [& values]
+  (let [b (RoaringBitmap. (sorted-map))]
+    (doseq [v (if (and (= 1 (count values)) (not (number? (first values)))) (first values) values)]
+      (.add b v))
+    b))
+
+(doseq [class-name ["org.roaringbitmap.RoaringBitmap" "RoaringBitmap"]]
+  (clojure.core/__register-class-ctor! class-name (fn [] (RoaringBitmap. (sorted-map))))
+  (clojure.core/__register-class-statics! class-name {"andCardinality" and-cardinality
+                                                      "bitmapOf" bitmap-of}))
+
+;; --- HexFormat ---------------------------------------------------------------------
+
+(def ^:private hex-digits "0123456789abcdef")
+
+(defn- format-hex [_ ^bytes bs]
+  (let [sb (StringBuilder. (* 2 (alength bs)))]
+    (dotimes [i (alength bs)]
+      (let [b (bit-and 0xff (aget bs i))]
+        (.append sb (.charAt ^String hex-digits (bit-shift-right b 4)))
+        (.append sb (.charAt ^String hex-digits (bit-and b 15)))))
+    (.toString sb)))
+
+(defn- parse-hex [_ ^CharSequence s]
+  (let [s (str s) n (count s)]
+    (when (odd? n)
+      (throw (IllegalArgumentException. (str "string length not even: " n))))
+    (let [out (byte-array (quot n 2))]
+      (dotimes [i (quot n 2)]
+        (let [hi (Character/digit (.charAt ^String s (* 2 i)) 16)
+              lo (Character/digit (.charAt ^String s (inc (* 2 i))) 16)]
+          (when (or (neg? hi) (neg? lo))
+            (throw (IllegalArgumentException. (str "invalid hexadecimal digit in: " s))))
+          (aset out i (unchecked-byte (+ (* 16 hi) lo)))))
+      out)))
+
+(clojure.core/__register-class-methods! :grain.jolt/hex-format
+  {"formatHex" format-hex
+   "parseHex" parse-hex})
+
+(def ^:private hex-format (jolt.host/tagged-table :grain.jolt/hex-format))
+
+(doseq [class-name ["java.util.HexFormat" "HexFormat"]]
+  (clojure.core/__register-class-statics! class-name {"of" (fn [] hex-format)}))
+
+;; --- ThreadLocalRandom -------------------------------------------------------------
+
+(defn- random-int
+  ([_] (unchecked-int (- (long (rand 4294967296)) 2147483648)))
+  ([_ bound] (rand-int bound))
+  ([_ origin bound] (+ origin (long (rand (- bound origin))))))
+
+(clojure.core/__register-class-methods! :grain.jolt/thread-local-random
+  {"nextInt" random-int
+   "nextLong" (fn ([_] (unchecked-long (+ (* (long (rand 4294967296)) 4294967296) (long (rand 4294967296)))))
+                ([_ bound] (long (rand bound)))
+                ([_ origin bound] (+ origin (long (rand (- bound origin))))))
+   "nextDouble" (fn [_] (rand))
+   "nextBoolean" (fn [_] (< (rand) 0.5))})
+
+(def ^:private thread-local-random (jolt.host/tagged-table :grain.jolt/thread-local-random))
+
+(doseq [class-name ["java.util.concurrent.ThreadLocalRandom" "ThreadLocalRandom"]]
+  (clojure.core/__register-class-statics! class-name {"current" (fn [] thread-local-random)}))

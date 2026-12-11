@@ -15,10 +15,9 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [com.brunobonacci.mulog :as u]
-            [nrepl.server :as nrepl]
+            [ai.obney.grain.control-plane-test-base.nrepl-server :as nrepl]
+            [ai.obney.grain.webserver.interface :as webserver]
             [clj-uuid :as uuid]
-            [io.pedestal.http :as http]
-            [io.pedestal.http.route :as route]
             [clojure.core.async :as async]
             [clojure.data.json :as json]))
 
@@ -183,18 +182,15 @@
                                :ctx (:ctx system)
                                :staleness-threshold-ms 6000})
         routes (make-routes routing-interceptor)
-        server (-> {::http/port http-port
-                    ::http/host "0.0.0.0"
-                    ::http/type :jetty
-                    ::http/join? false
-                    ::http/routes #(route/expand-routes routes)}
-                   http/create-server
-                   http/start)]
+        ;; Pedestal on Jetty on the JVM, on Jolt's HTTP server on Jolt.
+        server (webserver/start {:http/port http-port
+                                 :http/join? false
+                                 :http/routes routes})]
     (println (str "HTTP server on port " http-port))
     server))
 
 (defn stop-http-server [server]
-  (when server (http/stop server)))
+  (when server (webserver/stop server)))
 
 ;; ------------------- ;;
 ;; System              ;;
@@ -211,7 +207,9 @@
   "Start the test app. Returns a system map."
   []
   (u/set-global-context! {:app-name "control-plane-test"})
-  (let [console-stop (u/start-publisher! {:type :console-json :pretty? true})
+  ;; mulog-adv-console's JSON publisher needs Jackson, which Jolt lacks.
+  (let [console-stop (u/start-publisher! #?(:jolt {:type :console}
+                                            :clj {:type :console-json :pretty? true}))
         nrepl-port (Integer/parseInt (or (System/getenv "NREPL_PORT") "7888"))
         http-port (Integer/parseInt (or (System/getenv "HTTP_PORT") "8080"))
         node-hostname (or (System/getenv "NODE_HOSTNAME") "localhost")
@@ -241,7 +239,7 @@
                              :tenant-ids-fn #(set (keys (es/tenants event-store)))})
 
         ;; nREPL for live interaction
-        nrepl-server (nrepl/start-server :bind "0.0.0.0" :port nrepl-port)
+        nrepl-server (nrepl/start nrepl-port)
 
         system {:event-store event-store
                 :event-pubsub event-pubsub
@@ -340,7 +338,7 @@
   (stop-http-server http-server)
   (pt/stop-periodic-triggers! periodic-triggers)
   (control-plane/stop control-plane)
-  (nrepl/stop-server nrepl-server)
+  (nrepl/stop nrepl-server)
   (event-tailer/stop event-tailer)
   (pubsub/stop event-pubsub)
   (kv/stop cache)
@@ -378,7 +376,13 @@
   "Activate and exercise the real bookkeeping policies against the live store.
    Only retention's evaluation clock is advanced; stored event timestamps and
    the registered policy values are unchanged. Returns compact summaries rather
-   than the potentially large exact-ID receipts."
+   than the potentially large exact-ID receipts.
+
+   Processors and periodic triggers keep appending while this runs, so the
+   result is judged against the records that existed when compaction
+   committed: those ordered before its receipt, which compaction serializes
+   with appends, plus the ones it deleted. Records appended after the receipt
+   are counted separately."
   [system tenant-id]
   (let [store (:event-store system)
         admin (retention/administration
@@ -392,15 +396,24 @@
                {:event-type :grain/todo-processor-checkpoint
                 :tenant-id tenant-id
                 :key-tag :processor}]
+        key-of (fn [key-tag event]
+                 (some #(when (= key-tag (first %)) (second %)) (:event/tags event)))
+        summary (fn [key-tag events]
+                  {:count (count events)
+                   :keys (into #{} (keep #(key-of key-tag %)) events)})
         summarize (fn [{:keys [event-type tenant-id key-tag]}]
-                    (let [events (into [] (es/read store {:tenant-id tenant-id
-                                                          :types #{event-type}}))]
-                      {:count (count events)
-                       :keys (->> events
-                                  (mapcat :event/tags)
-                                  (filter #(= key-tag (first %)))
-                                  (map second)
-                                  set)}))]
+                    (summary key-tag (into [] (es/read store {:tenant-id tenant-id
+                                                              :types #{event-type}}))))
+        ;; Retained records split at this compaction's receipt, in store order.
+        split-at-receipt (fn [{:keys [event-type tenant-id]} deleted-ids]
+                           (let [receipt? #(and (= :grain.retention/compacted (:event/type %))
+                                                (= event-type (:retention/event-type %))
+                                                (= deleted-ids (set (:retention/deleted-event-ids %))))
+                                 events (into [] (es/read store {:tenant-id tenant-id
+                                                                 :types #{event-type :grain.retention/compacted}}))
+                                 [before-receipt from-receipt] (split-with (complement receipt?) events)]
+                             [(filterv #(= event-type (:event/type %)) before-receipt)
+                              (filterv #(= event-type (:event/type %)) from-receipt)]))]
     (into {}
           (for [{:keys [event-type tenant-id] :as retention-case} cases]
             (do
@@ -408,12 +421,24 @@
               (let [before (summarize retention-case)
                     estimate (retention/estimate admin event-type tenant-id 100000)
                     receipt (retention/compact! admin event-type tenant-id 100000)
-                    after (summarize retention-case)]
+                    deleted-ids (set (:retention/deleted-event-ids receipt))
+                    [retained appended] (split-at-receipt retention-case deleted-ids)
+                    key-tag (:key-tag retention-case)
+                    newest-per-key (->> retained
+                                        (group-by #(key-of key-tag %))
+                                        vals
+                                        (map #(:event/id (last %)))
+                                        set)]
                 [event-type
                  {:before before
                   :estimated (:eligible-count estimate)
-                  :deleted (count (:retention/deleted-event-ids receipt))
-                  :after after
+                  :deleted (count deleted-ids)
+                  ;; What existed when compaction committed: retained + deleted.
+                  :at-compaction {:count (+ (count retained) (count deleted-ids))
+                                  :keys (:keys (summary key-tag retained))}
+                  :after (summary key-tag retained)
+                  :retained-newest? (= newest-per-key (set (map :event/id retained)))
+                  :appended-after (count appended)
                   :receipt? (boolean receipt)}]))))))
 
 (defn append-checkpoint-gap!

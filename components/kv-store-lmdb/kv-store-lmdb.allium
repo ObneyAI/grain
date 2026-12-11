@@ -118,7 +118,10 @@ contract Store {
         -- Read callbacks observe one snapshot. Write callbacks see earlier
         -- mutations and commit get/put/delete/range-reduce operations together.
         -- Callback or operation failure rolls back, including caught operation
-        -- errors. Read callbacks cannot mutate. Transaction operations are
+        -- errors. A transaction that fails while it is being set up, before its
+        -- callback runs, also ends: a failed call never leaves a transaction
+        -- open, so it cannot hold the store's single writer and block later
+        -- writes. Read callbacks cannot mutate. Transaction operations are
         -- thread-confined and expire when the callback returns. Nested
         -- transactions on the same store/thread fail. Returned bytes are copied.
 
