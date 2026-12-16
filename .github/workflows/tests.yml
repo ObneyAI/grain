@@ -102,6 +102,18 @@ jobs:
       - name: Run live-test
         run: clojure -M:dev scripts/live-test.clj
 
+  live-scenario-jolt:
+    name: Live scenario on Jolt (live-test.clj)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-clojure
+      - name: Run live-test with Jolt nodes
+        env:
+          CP_TEST_RUNTIME: jolt
+        run: clojure -M:dev scripts/live-test.clj
+
   routing-test:
     name: Routing (routing-test.clj)
     runs-on: ubuntu-latest

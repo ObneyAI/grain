@@ -1,0 +1,168 @@
+(ns ai.obney.grain.periodic-task.cron
+  "UNIX cron schedules for Jolt, where cron-utils (Java) is unavailable.
+
+  Accepts the five-field UNIX grammar cron-utils' CronType/UNIX accepts:
+  minute hour day-of-month month day-of-week, each field `*`, a value, a range
+  `a-b`, a step `*/n` or `a-b/n` or `a/n`, or a comma-separated list of those.
+  Months take JAN-DEC and days SUN-SAT; Sunday is 0 or 7. When both
+  day-of-month and day-of-week are restricted, a day matching either fires,
+  as in Vixie cron.
+
+  Fire times are wall-clock times in the schedule's zone, with cron-utils'
+  daylight-saving behaviour: a local time a gap skips does not fire. In an
+  hour an overlap repeats, the first pass fires as usual; the repeated pass
+  fires again only when the minute field names more than one minute or the
+  hour field also names the following hour, which is when cron-utils' stepping
+  lands back in the repeated hour. The sequence is strictly increasing."
+  (:require [clojure.string :as str])
+  (:import [java.time Instant LocalDateTime ZonedDateTime ZoneId ZoneOffset]))
+
+(def ^:private month-names
+  {"JAN" 1 "FEB" 2 "MAR" 3 "APR" 4 "MAY" 5 "JUN" 6
+   "JUL" 7 "AUG" 8 "SEP" 9 "OCT" 10 "NOV" 11 "DEC" 12})
+
+(def ^:private day-names
+  {"SUN" 0 "MON" 1 "TUE" 2 "WED" 3 "THU" 4 "FRI" 5 "SAT" 6})
+
+(defn- invalid [expr why]
+  (throw (IllegalArgumentException. (str "Invalid cron expression \"" expr "\": " why))))
+
+(defn- parse-value [expr names s]
+  (let [s (str/upper-case s)]
+    (or (get names s)
+        (when (re-matches #"\d+" s) (parse-long s))
+        (invalid expr (str "unknown value " s)))))
+
+(defn- parse-field
+  "The set of values a field names, within [lo hi]."
+  [expr field lo hi names]
+  (reduce
+   (fn [acc part]
+     (let [[range-part step-part :as pieces] (str/split part #"/" -1)
+           _ (when (or (> (count pieces) 2) (str/blank? range-part)) (invalid expr (str "bad field " field)))
+           step (if step-part
+                  (let [n (parse-value expr {} step-part)]
+                    (if (pos? n) n (invalid expr "step must be positive")))
+                  1)
+           [from to] (cond
+                       (= "*" range-part) [lo hi]
+                       (str/includes? range-part "-")
+                       (let [[a b :as ends] (str/split range-part #"-" -1)]
+                         (when-not (= 2 (count ends)) (invalid expr (str "bad range " range-part)))
+                         [(parse-value expr names a) (parse-value expr names b)])
+                       :else
+                       (let [v (parse-value expr names range-part)]
+                         [v (if step-part hi v)]))]
+       (when-not (<= lo from to hi)
+         (invalid expr (str "value out of range in " field)))
+       (into acc (range from (inc to) step))))
+   #{}
+   (str/split field #"," -1)))
+
+(defn parse
+  "Parse a five-field UNIX cron expression. Throws IllegalArgumentException
+  for anything else."
+  [expr]
+  (let [fields (when (string? expr) (str/split (str/trim expr) #"\s+"))]
+    (when-not (= 5 (count fields))
+      (invalid expr "expected five fields: minute hour day-of-month month day-of-week"))
+    (let [[minute hour dom month dow] fields
+          days (parse-field expr dow 0 7 day-names)]
+      {:minutes (parse-field expr minute 0 59 {})
+       :hours (parse-field expr hour 0 23 {})
+       :days-of-month (parse-field expr dom 1 31 {})
+       :months (parse-field expr month 1 12 month-names)
+       ;; java.time numbers Monday 1 .. Sunday 7.
+       :days-of-week (into #{} (map #(if (zero? %) 7 %)) days)
+       :dom-restricted? (not (str/starts-with? dom "*"))
+       :dow-restricted? (not (str/starts-with? dow "*"))})))
+
+(defn- day-matches? [{:keys [days-of-month days-of-week dom-restricted? dow-restricted?]}
+                     ^LocalDateTime t]
+  (let [dom? (contains? days-of-month (.getDayOfMonth t))
+        dow? (contains? days-of-week (.getValue (.getDayOfWeek t)))]
+    (if (and dom-restricted? dow-restricted?)
+      (or dom? dow?)
+      (and dom? dow?))))
+
+(def ^:private search-limit-years
+  ;; 29 February is eight years from the next one across a century that is
+  ;; not a leap year (2096 to 2104).
+  10)
+
+(defn- next-local
+  "The first local minute strictly after t that the schedule names, or nil
+  when none falls within the search limit (e.g. 30 February)."
+  [{:keys [minutes hours months] :as cron} ^LocalDateTime t]
+  (let [limit (.plusYears t search-limit-years)]
+    (loop [t (-> t (.withSecond 0) (.withNano 0) (.plusMinutes 1))]
+      (cond
+        (.isAfter t limit) nil
+        (not (contains? months (.getMonthValue t)))
+        (recur (-> t (.withDayOfMonth 1) (.withHour 0) (.withMinute 0) (.plusMonths 1)))
+        (not (day-matches? cron t))
+        (recur (-> t (.withHour 0) (.withMinute 0) (.plusDays 1)))
+        (not (contains? hours (.getHour t)))
+        (recur (-> t (.withMinute 0) (.plusHours 1)))
+        (not (contains? minutes (.getMinute t)))
+        (recur (.plusMinutes t 1))
+        :else t))))
+
+(defn- strictly-after
+  "The instants of xs strictly after previous, keeping the sequence strictly
+  increasing."
+  [^Instant previous xs]
+  (lazy-seq
+   (when-let [[^Instant x & more] (seq xs)]
+     (if (.isAfter x previous)
+       (cons x (strictly-after x more))
+       (strictly-after previous more)))))
+
+(defn- offset-seconds ^long [^ZoneId zone ^long epoch-second]
+  (.getTotalSeconds (.getOffset (.getRules zone) (Instant/ofEpochSecond epoch-second))))
+
+(defn- instants-of
+  "The instants at which local fires in zone, ascending: none in a gap, and in
+  an overlap the earlier instant, plus the later one when the schedule
+  repeats the hour (see the namespace doc). Offsets come from either side of
+  local, as zone transitions are at least a day apart."
+  [{:keys [minutes hours]} ^ZoneId zone ^LocalDateTime local]
+  (let [wall (.toEpochSecond local ZoneOffset/UTC)
+        [earlier later] (->> [(offset-seconds zone (- wall 86400)) (offset-seconds zone (+ wall 86400))]
+                             distinct
+                             (keep (fn [offset]
+                                     (let [epoch (- wall offset)]
+                                       (when (= offset (offset-seconds zone epoch)) epoch))))
+                             sort)
+        repeats? (or (> (count minutes) 1)
+                     (contains? hours (mod (inc (.getHour local)) 24)))]
+    (map #(Instant/ofEpochSecond %)
+         (cond (nil? earlier) []
+               (and later repeats?) [earlier later]
+               :else [earlier]))))
+
+(defn- local-matches
+  "The local minutes after local that cron names, ascending."
+  [cron ^LocalDateTime local]
+  (lazy-seq
+   (when-let [next (next-local cron local)]
+     (cons next (local-matches cron next)))))
+
+(defn fire-times
+  "A lazy sequence of the Instants after from (a ZonedDateTime) at which expr
+  fires in from's zone."
+  [expr ^ZonedDateTime from]
+  (let [cron (parse expr)
+        zone (.getZone from)
+        after (.toInstant from)]
+    ;; Scan from a day earlier, so a local hour an overlap repeats is seen in
+    ;; both passes, and order each local day's instants.
+    (->> (local-matches cron (.minusDays (.toLocalDateTime from) 1))
+         (partition-by #(.toLocalDate ^LocalDateTime %))
+         (mapcat (fn [day] (sort (mapcat #(instants-of cron zone %) day))))
+         (strictly-after after))))
+
+(defn cron-seq
+  "A lazy sequence of the Instants after now at which expr fires in zone-id."
+  [expr ^ZoneId zone-id]
+  (fire-times expr (ZonedDateTime/now zone-id)))

@@ -1,0 +1,118 @@
+{:component :process, :benchmark :probe, :runtime :jvm, :options {}, :exit 0, :wall-s 4.931676041, :max-rss-mb 552.578125, :recorded-at "2026-12-09T20:35:10.477664Z"}
+{:component :process, :benchmark :probe, :runtime :jolt, :options {}, :exit 0, :wall-s 1.46411725, :max-rss-mb 453.25, :recorded-at "2026-12-09T20:35:11.942978Z"}
+{:component :event-model, :benchmark :build-event, :kind :throughput, :n 1000000, :ms 4438.846958, :per-second 225283.73009070073, :runtime :jvm}
+{:component :fressian, :benchmark :encode-event, :kind :micro, :ns-per-op 5453.881048859899, :samples [5453.881048859899 5454.400727613874 5455.71731753358 5446.727751542781 5450.80081216614], :runtime :jvm}
+{:component :fressian, :benchmark :decode-event, :kind :micro, :ns-per-op 3832.681937343339, :samples [3822.523424360111 3832.681937343339 3821.5581869043162 3888.488486215344 3896.9843224516676], :runtime :jvm}
+{:component :fressian, :benchmark :encode-bulk, :kind :throughput, :n 1000000, :ms 5823.343624, :per-second 171722.65017620742, :runtime :jvm}
+{:component :fressian, :benchmark :decode-bulk, :kind :throughput, :n 1000000, :ms 4083.3702089999997, :per-second 244895.74758515364, :runtime :jvm}
+{:component :process, :benchmark :codec, :runtime :jvm, :options {:events 1000000}, :exit 0, :wall-s 38.141107416, :max-rss-mb 944.4375, :recorded-at "2026-12-09T20:35:50.084386Z"}
+{:component :event-model, :benchmark :build-event, :kind :throughput, :n 1000000, :ms 66368.123, :per-second 15067.47448620778, :runtime :jolt}
+{:component :fressian, :benchmark :encode-event, :kind :micro, :ns-per-op 63269.32810325193, :samples [63518.99136178862 63143.3352276315 63269.32810325193 63376.513087014384 63026.21793659797], :runtime :jolt}
+{:component :fressian, :benchmark :decode-event, :kind :micro, :ns-per-op 46431.23781223883, :samples [46431.23781223883 46095.091034800644 46131.05452532521 49305.837688590866 46541.980824723076], :runtime :jolt}
+{:component :fressian, :benchmark :encode-bulk, :kind :throughput, :n 1000000, :ms 66461.87, :per-second 15046.22123933618, :runtime :jolt}
+{:component :fressian, :benchmark :decode-bulk, :kind :throughput, :n 1000000, :ms 47809.949, :per-second 20916.148645128233, :runtime :jolt}
+{:component :process, :benchmark :codec, :runtime :jolt, :options {:events 1000000}, :exit 0, :wall-s 273.16973425, :max-rss-mb 397.28125, :recorded-at "2026-12-09T20:40:23.254025Z"}
+{:n 1000000, :component :kv-lmdb, :benchmark :put-batched, :per-second 1889624.7507584968, :value-bytes 100, :runtime :jvm, :kind :throughput, :ms 529.2055999999997, :batch-size 1000}
+{:n 10000, :component :kv-lmdb, :benchmark :put-single, :per-second 11722.651435772646, :p99-us 112.917, :runtime :jvm, :kind :latency, :store-size 1000000, :p50-us 75.291, :max-us 87604.167, :ms 853.049334}
+{:n 200000, :component :kv-lmdb, :benchmark :get-random, :per-second 567356.3050870704, :p99-us 5.625, :runtime :jvm, :kind :latency, :store-size 1000000, :p50-us 1.416, :max-us 19010.25, :ms 352.512166}
+{:component :kv-lmdb, :benchmark :scan-all, :kind :throughput, :n 1010000, :ms 117.18125, :per-second 8619126.353405515, :runtime :jvm}
+{:component :process, :benchmark :kv-lmdb, :runtime :jvm, :options {:dir "/tmp/grain-bench/lmdb-jvm", :entries 1000000}, :exit 0, :wall-s 3.006485416, :max-rss-mb 647.203125, :recorded-at "2026-12-09T20:40:26.260863Z"}
+{:component :kv-lmdb, :benchmark :put-batched, :kind :throughput, :n 1000000, :ms 944.9299999999994, :per-second 1058279.4492713753, :value-bytes 100, :batch-size 1000, :runtime :jolt}
+{:component :kv-lmdb, :benchmark :put-single, :kind :latency, :n 10000, :ms 890.974, :per-second 11223.67207123889, :p50-us 79.0, :p99-us 113.0, :max-us 84865.0, :store-size 1000000, :runtime :jolt}
+{:component :kv-lmdb, :benchmark :get-random, :kind :latency, :n 200000, :ms 751.188, :per-second 266244.93469011754, :p50-us 3.0, :p99-us 8.0, :max-us 4444.0, :store-size 1000000, :runtime :jolt}
+{:component :kv-lmdb, :benchmark :scan-all, :kind :throughput, :n 1010000, :ms 404.836, :per-second 2494837.4156448534, :runtime :jolt}
+{:component :process, :benchmark :kv-lmdb, :runtime :jolt, :options {:dir "/tmp/grain-bench/lmdb-jolt", :entries 1000000}, :exit 0, :wall-s 3.802761458, :max-rss-mb 303.796875, :recorded-at "2026-12-09T20:40:30.063994Z"}
+{:component :pubsub, :benchmark :publish-deliver, :kind :throughput, :n 1000000, :ms 4128.592042, :per-second 242213.32353185792, :max-in-flight 512, :runtime :jvm}
+{:component :process, :benchmark :pubsub, :runtime :jvm, :options {:events 1000000}, :exit 0, :wall-s 11.899647875, :max-rss-mb 2126.578125, :recorded-at "2026-12-09T20:40:41.963953Z"}
+{:component :pubsub, :benchmark :publish-deliver, :kind :throughput, :n 1000000, :ms 7109.19, :per-second 140663.0009888609, :max-in-flight 512, :runtime :jolt}
+{:component :process, :benchmark :pubsub, :runtime :jolt, :options {:events 1000000}, :exit 0, :wall-s 78.316367791, :max-rss-mb 1316.78125, :recorded-at "2026-12-09T20:42:00.280603Z"}
+{:component :periodic-task, :benchmark :next-100-every-5-minutes, :kind :micro, :ns-per-op 1039294.1754932503, :samples [1041345.6462018731 1040181.1767151767 1039294.1754932503 1032889.9205366357 1033248.4938016529], :runtime :jvm}
+{:component :periodic-task, :benchmark :next-100-weekday-mornings, :kind :micro, :ns-per-op 2670182.6666666665, :samples [2670182.6666666665 2679466.355614973 2683700.8498659516 2667027.445333333 2664971.2978723403], :runtime :jvm}
+{:component :periodic-task, :benchmark :next-100-first-monday-ish, :kind :micro, :ns-per-op 1849669.5157116451, :samples [1848777.1866913124 1850026.9556377078 1853154.6296296297 1848559.1497227356 1849669.5157116451], :runtime :jvm}
+{:component :process, :benchmark :cron, :runtime :jvm, :options {}, :exit 0, :wall-s 24.861462375, :max-rss-mb 870.65625, :recorded-at "2026-12-09T20:42:25.142398Z"}
+{:component :periodic-task, :benchmark :next-100-every-5-minutes, :kind :micro, :ns-per-op 7.636675E8, :samples [7.83498E8 7.32094E8 7.636675E8 7.73116E8 7.30178E8], :runtime :jolt}
+{:component :periodic-task, :benchmark :next-100-weekday-mornings, :kind :micro, :ns-per-op 3.716125925925926E7, :samples [3.710111111111111E7 3.7011821428571425E7 3.7184222222222224E7 3.716125925925926E7 3.7371333333333336E7], :runtime :jolt}
+{:component :periodic-task, :benchmark :next-100-first-monday-ish, :kind :micro, :ns-per-op 3.8064222222222224E7, :samples [3.8064222222222224E7 3.7843222222222224E7 3.817281481481481E7 3.82152962962963E7 3.7680074074074075E7], :runtime :jolt}
+{:component :process, :benchmark :cron, :runtime :jolt, :options {}, :exit 0, :wall-s 27.219185125, :max-rss-mb 211.96875, :recorded-at "2026-12-09T20:42:52.361906Z"}
+{:component :event-store-sqlite, :benchmark :append-batched, :kind :throughput, :n 1000000, :ms 26963.92026399999, :per-second 37086.59535442693, :batch-size 1000, :runtime :jvm}
+{:n 10000, :component :event-store-sqlite, :benchmark :append-single, :per-second 4405.1242233974135, :p99-us 1958.708, :runtime :jvm, :kind :latency, :store-size 1000000, :p50-us 178.042, :max-us 129686.875, :ms 2270.083542}
+{:component :event-store-sqlite, :benchmark :read-all, :kind :throughput, :n 1021000, :ms 6095.52175, :per-second 167500.01753336375, :store-size 1010000, :runtime :jvm}
+{:component :event-store-sqlite, :benchmark :read-by-type, :kind :throughput, :n 101000, :ms 696.926791, :per-second 144921.96498154136, :store-size 1010000, :runtime :jvm}
+{:n 2000, :component :event-store-sqlite, :benchmark :read-by-tag, :per-second 6555.706762567827, :p99-us 224.417, :runtime :jvm, :kind :latency, :store-size 1010000, :p50-us 148.292, :max-us 887.541, :ms 305.077709, :events-per-read 10}
+{:n 200, :component :event-store-sqlite, :benchmark :read-after-position, :per-second 1920.4785709688226, :p99-us 849.375, :runtime :jvm, :kind :latency, :store-size 1010000, :p50-us 509.167, :max-us 2030.0, :ms 104.140709, :events-per-read 100}
+{:n 10000, :component :event-store-sqlite, :benchmark :head, :per-second 117618.80678613938, :p99-us 15.667, :runtime :jvm, :kind :latency, :store-size 1010000, :p50-us 8.125, :max-us 344.958, :ms 85.020417}
+{:component :process, :benchmark :event-store, :runtime :jvm, :options {:backend :sqlite, :sqlite-file "/tmp/grain-bench/es-jvm.db", :events 1000000}, :exit 0, :wall-s 50.807824375, :max-rss-mb 682.015625, :recorded-at "2026-12-09T20:43:43.170094Z"}
+{:component :event-store-sqlite, :benchmark :append-batched, :kind :throughput, :n 1000000, :ms 223321.91500000018, :per-second 4477.840878267586, :batch-size 1000, :runtime :jolt}
+{:component :event-store-sqlite, :benchmark :append-single, :kind :latency, :n 10000, :ms 10986.003, :per-second 910.2491597717568, :p50-us 921.0, :p99-us 6112.0, :max-us 75753.0, :store-size 1000000, :runtime :jolt}
+{:component :event-store-sqlite, :benchmark :read-all, :kind :throughput, :n 1021000, :ms 46289.796, :per-second 22056.696901407817, :store-size 1010000, :runtime :jolt}
+{:component :event-store-sqlite, :benchmark :read-by-type, :kind :throughput, :n 101000, :ms 5469.969, :per-second 18464.455648651758, :store-size 1010000, :runtime :jolt}
+{:component :event-store-sqlite, :benchmark :read-by-tag, :kind :latency, :n 2000, :ms 3377.179, :per-second 592.2102441120237, :p50-us 1383.0, :p99-us 8906.0, :max-us 35963.0, :store-size 1010000, :events-per-read 10, :runtime :jolt}
+{:component :event-store-sqlite, :benchmark :read-after-position, :kind :latency, :n 200, :ms 794.329, :per-second 251.78483978301185, :p50-us 3921.0, :p99-us 4607.0, :max-us 4705.0, :store-size 1010000, :events-per-read 100, :runtime :jolt}
+{:component :event-store-sqlite, :benchmark :head, :kind :latency, :n 10000, :ms 248.946, :per-second 40169.35399644903, :p50-us 23.0, :p99-us 55.0, :max-us 436.0, :store-size 1010000, :runtime :jolt}
+{:component :process, :benchmark :event-store, :runtime :jolt, :options {:backend :sqlite, :sqlite-file "/tmp/grain-bench/es-jolt.db", :events 1000000}, :exit 0, :wall-s 416.095231, :max-rss-mb 487.515625, :recorded-at "2026-12-09T20:50:39.265673Z"}
+{:component :event-store-postgres, :benchmark :append-batched, :kind :throughput, :n 1000000, :ms 57816.61734400002, :per-second 17296.065490136738, :batch-size 1000, :runtime :jvm}
+{:n 10000, :component :event-store-postgres, :benchmark :append-single, :per-second 546.4634809794779, :p99-us 4562.209, :runtime :jvm, :kind :latency, :store-size 1000000, :p50-us 1510.125, :max-us 227380.167, :ms 18299.4845}
+{:component :event-store-postgres, :benchmark :read-all, :kind :throughput, :n 1021000, :ms 8061.814292, :per-second 126646.43007383232, :store-size 1010000, :runtime :jvm}
+{:component :event-store-postgres, :benchmark :read-by-type, :kind :throughput, :n 101000, :ms 782.149666, :per-second 129131.29595327347, :store-size 1010000, :runtime :jvm}
+{:n 2000, :component :event-store-postgres, :benchmark :read-by-tag, :per-second 621.4788932493063, :p99-us 5527.75, :runtime :jvm, :kind :latency, :store-size 1010000, :p50-us 1309.459, :max-us 15014.333, :ms 3218.130208, :events-per-read 10}
+{:n 200, :component :event-store-postgres, :benchmark :read-after-position, :per-second 669.0105272084608, :p99-us 3561.75, :runtime :jvm, :kind :latency, :store-size 1010000, :p50-us 1439.083, :max-us 3599.917, :ms 298.948958, :events-per-read 100}
+{:n 10000, :component :event-store-postgres, :benchmark :head, :per-second 4359.575457462001, :p99-us 686.917, :runtime :jvm, :kind :latency, :store-size 1010000, :p50-us 219.292, :max-us 3486.708, :ms 2293.801334}
+{:component :process, :benchmark :event-store, :runtime :jvm, :options {:backend :postgres, :events 1000000}, :exit 0, :wall-s 108.243692959, :max-rss-mb 784.890625, :recorded-at "2026-12-09T20:52:27.869759Z"}
+{:component :event-store-postgres, :benchmark :append-batched, :kind :throughput, :n 1000000, :ms 218356.7569999998, :per-second 4579.66134750756, :batch-size 1000, :runtime :jolt}
+{:component :event-store-postgres, :benchmark :append-single, :kind :latency, :n 10000, :ms 59440.377, :per-second 168.23581048283054, :p50-us 5338.0, :p99-us 17125.0, :max-us 73472.0, :store-size 1000000, :runtime :jolt}
+{:component :event-store-postgres, :benchmark :read-all, :kind :throughput, :n 1021000, :ms 69653.113, :per-second 14658.35417865674, :store-size 1010000, :runtime :jolt}
+{:component :event-store-postgres, :benchmark :read-by-type, :kind :throughput, :n 101000, :ms 6741.237, :per-second 14982.413465065832, :store-size 1010000, :runtime :jolt}
+{:component :event-store-postgres, :benchmark :read-by-tag, :kind :latency, :n 2000, :ms 13572.895, :per-second 147.35249922732032, :p50-us 6394.0, :p99-us 11799.0, :max-us 27841.0, :store-size 1010000, :events-per-read 10, :runtime :jolt}
+{:component :event-store-postgres, :benchmark :read-after-position, :kind :latency, :n 200, :ms 1951.293, :per-second 102.49613973913708, :p50-us 9660.0, :p99-us 13006.0, :max-us 13947.0, :store-size 1010000, :events-per-read 100, :runtime :jolt}
+{:component :event-store-postgres, :benchmark :head, :kind :latency, :n 10000, :ms 4117.248, :per-second 2428.806814649008, :p50-us 364.0, :p99-us 1421.0, :max-us 9391.0, :store-size 1010000, :runtime :jolt}
+{:component :process, :benchmark :event-store, :runtime :jolt, :options {:backend :postgres, :events 1000000}, :exit 0, :wall-s 520.504791875, :max-rss-mb 468.03125, :recorded-at "2026-12-09T21:01:08.746693Z"}
+{:seeded "/tmp/grain-bench/seed-1000000.db", :events 1000000, :items 100000, :ms 29380.994013000043, :runtime :jvm}
+{:component :process, :benchmark :seed, :runtime :jvm, :options {:sqlite-file "/tmp/grain-bench/seed-1000000.db", :events 1000000}, :exit 0, :wall-s 38.521415583, :max-rss-mb 689.046875, :recorded-at "2026-12-09T21:01:47.268926Z"}
+{:component :read-model, :benchmark :cold-build-keyed, :kind :throughput, :n 1001000, :ms 26441.735042, :per-second 37856.81984975697, :keys 100000, :runtime :jvm}
+{:component :read-model, :benchmark :cold-build-ordinary, :kind :throughput, :n 1001000, :ms 7585.947375, :per-second 131954.5141189435, :runtime :jvm}
+{:n 100000, :component :read-model, :benchmark :value-warm, :per-second 29125.43668393417, :keys 100000, :p99-us 75.0, :runtime :jvm, :kind :latency, :p50-us 31.709, :max-us 3432.958, :ms 3433.424916}
+{:n 2000, :page-size 25, :component :read-model, :benchmark :page-warm, :per-second 6888.619905885815, :keys 100000, :p99-us 336.292, :runtime :jvm, :kind :latency, :p50-us 128.292, :max-us 2874.583, :ms 290.333917}
+{:n 10000, :component :read-model, :benchmark :project-warm, :per-second 8286.910523267825, :p99-us 303.833, :runtime :jvm, :kind :latency, :p50-us 108.667, :max-us 1637.417, :ms 1206.722333}
+{:n 100000, :component :query-processor, :benchmark :process-query-constant, :per-second 194159.59850653057, :p99-us 16.667, :runtime :jvm, :kind :latency, :p50-us 4.125, :max-us 1251.0, :ms 515.040208}
+{:n 100000, :component :query-processor, :benchmark :process-query-read-model, :per-second 27139.458350625107, :keys 100000, :p99-us 51.5, :runtime :jvm, :kind :latency, :p50-us 35.583, :max-us 2464.75, :ms 3684.671916}
+{:component :read-model, :benchmark :catch-up-keyed, :kind :throughput, :n 10000, :ms 628.676666, :per-second 15906.427804336547, :store-size 1001000, :runtime :jvm}
+{:component :read-model, :benchmark :catch-up-ordinary, :kind :throughput, :n 10000, :ms 67.167917, :per-second 148880.60322013558, :store-size 1001000, :runtime :jvm}
+{:component :read-model, :benchmark :restart-first-page, :kind :single, :ms 1.122167, :store-size 1011000, :runtime :jvm}
+{:component :read-model, :benchmark :restart-first-project, :kind :single, :ms 0.711125, :store-size 1011000, :runtime :jvm}
+{:component :process, :benchmark :read-model, :runtime :jvm, :options {:sqlite-file "/tmp/grain-bench/copy-jvm.db", :cache-dir "/tmp/grain-bench/rm-jvm"}, :exit 0, :wall-s 55.568192083, :max-rss-mb 2234.359375, :recorded-at "2026-12-09T21:02:43.986623Z"}
+{:component :read-model, :benchmark :cold-build-keyed, :kind :throughput, :n 1001000, :ms 226603.844, :per-second 4417.400792194858, :keys 100000, :runtime :jolt}
+{:component :read-model, :benchmark :cold-build-ordinary, :kind :throughput, :n 1001000, :ms 41677.445, :per-second 24017.787078838446, :runtime :jolt}
+{:component :read-model, :benchmark :value-warm, :kind :latency, :n 100000, :ms 26380.89, :per-second 3790.622681797316, :p50-us 258.0, :p99-us 397.0, :max-us 1106.0, :keys 100000, :runtime :jolt}
+{:component :read-model, :benchmark :page-warm, :kind :latency, :n 2000, :ms 2207.29, :per-second 906.0884614164881, :p50-us 1095.0, :p99-us 1224.0, :max-us 1880.0, :page-size 25, :keys 100000, :runtime :jolt}
+{:component :read-model, :benchmark :project-warm, :kind :latency, :n 10000, :ms 5427.84, :per-second 1842.3534960499942, :p50-us 515.0, :p99-us 1090.0, :max-us 1745.0, :runtime :jolt}
+{:component :query-processor, :benchmark :process-query-constant, :kind :latency, :n 100000, :ms 8626.449, :per-second 11592.255399643584, :p50-us 78.0, :p99-us 109.0, :max-us 1425.0, :runtime :jolt}
+{:component :query-processor, :benchmark :process-query-read-model, :kind :latency, :n 100000, :ms 39662.489, :per-second 2521.273942237967, :p50-us 377.0, :p99-us 885.0, :max-us 1676.0, :keys 100000, :runtime :jolt}
+{:component :read-model, :benchmark :catch-up-keyed, :kind :throughput, :n 10000, :ms 5265.882, :per-second 1899.017106725901, :store-size 1001000, :runtime :jolt}
+{:component :read-model, :benchmark :catch-up-ordinary, :kind :throughput, :n 10000, :ms 424.214, :per-second 23573.007962962092, :store-size 1001000, :runtime :jolt}
+{:component :read-model, :benchmark :restart-first-page, :kind :single, :ms 1.67, :store-size 1011000, :runtime :jolt}
+{:component :read-model, :benchmark :restart-first-project, :kind :single, :ms 1.077, :store-size 1011000, :runtime :jolt}
+{:component :process, :benchmark :read-model, :runtime :jolt, :options {:sqlite-file "/tmp/grain-bench/copy-jolt.db", :cache-dir "/tmp/grain-bench/rm-jolt"}, :exit 0, :wall-s 401.20665425, :max-rss-mb 677.984375, :recorded-at "2026-12-09T21:09:25.895698Z"}
+{:n 1000000, :component :event-tailer, :benchmark :tail-to-pubsub, :per-second 112292.42376586267, :runtime :jvm, :kind :throughput, :poll-interval-ms 1, :ms 8905.320292, :backend :sqlite, :batch-size 1000}
+{:component :process, :benchmark :tailer, :runtime :jvm, :options {:sqlite-file "/tmp/grain-bench/copy-jvm.db", :events 1000000}, :exit 0, :wall-s 13.772423667, :max-rss-mb 714.203125, :recorded-at "2026-12-09T21:09:40.146465Z"}
+{:component :event-tailer, :benchmark :tail-to-pubsub, :kind :throughput, :n 1000000, :ms 48527.484, :per-second 20606.87918623599, :poll-interval-ms 1, :backend :sqlite, :batch-size 1000, :runtime :jolt}
+{:component :process, :benchmark :tailer, :runtime :jolt, :options {:sqlite-file "/tmp/grain-bench/copy-jolt.db", :events 1000000}, :exit 0, :wall-s 49.924216916, :max-rss-mb 456.0, :recorded-at "2026-12-09T21:10:30.409572Z"}
+{:n 1000000, :component :todo-processor, :benchmark :process-all, :per-second 126280.7591910846, :runtime :jvm, :kind :throughput, :poll-interval-ms 1, :ms 7918.86275, :backend :sqlite, :batch-size 1000}
+{:component :process, :benchmark :todo-processor, :runtime :jvm, :options {:sqlite-file "/tmp/grain-bench/copy-jvm.db", :events 1000000}, :exit 0, :wall-s 12.431055916, :max-rss-mb 661.859375, :recorded-at "2026-12-09T21:10:43.111374Z"}
+{:component :todo-processor, :benchmark :process-all, :kind :throughput, :n 1000000, :ms 47692.647, :per-second 20967.592761206986, :poll-interval-ms 1, :backend :sqlite, :batch-size 1000, :runtime :jolt}
+{:component :process, :benchmark :todo-processor, :runtime :jolt, :options {:sqlite-file "/tmp/grain-bench/copy-jolt.db", :events 1000000}, :exit 0, :wall-s 48.862004541, :max-rss-mb 453.5625, :recorded-at "2026-12-09T21:11:32.277778Z"}
+{:concurrency 1, :n 20000, :component :webserver, :benchmark :text-c1-keepalive, :per-second 10324.65, :recorded-at "2026-12-09T21:11:38.682119Z", :p99-ms 0.0, :runtime :jvm, :kind :http, :failed 10000.0, :p50-ms 0.0}
+{:concurrency 32, :n 100000, :component :webserver, :benchmark :text-c32-keepalive, :per-second 46249.62, :recorded-at "2026-12-09T21:11:40.868444Z", :p99-ms 2.0, :runtime :jvm, :kind :http, :failed 49998.0, :p50-ms 1.0}
+{:concurrency 32, :n 20000, :component :webserver, :benchmark :text-c32-new-connections, :per-second 25479.49, :recorded-at "2026-12-09T21:11:41.663616Z", :p99-ms 2.0, :runtime :jvm, :kind :http, :failed 0.0, :p50-ms 1.0}
+{:concurrency 32, :n 50000, :component :webserver, :benchmark :edn-c32-keepalive, :per-second 39504.99, :recorded-at "2026-12-09T21:11:42.943792Z", :p99-ms 3.0, :runtime :jvm, :kind :http, :failed 25002.0, :p50-ms 1.0}
+{:concurrency 1, :n 20000, :component :webserver, :benchmark :text-c1-keepalive, :per-second 2620.68, :recorded-at "2026-12-09T21:11:53.095414Z", :p99-ms 1.0, :runtime :jolt, :kind :http, :failed 0.0, :p50-ms 0.0}
+{:concurrency 32, :n 100000, :component :webserver, :benchmark :text-c32-keepalive, :per-second 10492.74, :recorded-at "2026-12-09T21:12:02.651250Z", :p99-ms 22.0, :runtime :jolt, :kind :http, :failed 0.0, :p50-ms 2.0}
+{:concurrency 32, :n 20000, :component :webserver, :benchmark :text-c32-new-connections, :per-second 10148.62, :recorded-at "2026-12-09T21:12:04.632613Z", :p99-ms 14.0, :runtime :jolt, :kind :http, :failed 0.0, :p50-ms 2.0}
+{:concurrency 32, :n 50000, :component :webserver, :benchmark :edn-c32-keepalive, :per-second 10676.86, :recorded-at "2026-12-09T21:12:09.331228Z", :p99-ms 23.0, :runtime :jolt, :kind :http, :failed 0.0, :p50-ms 2.0}
+{:n 1000000, :component :command-processor-sqlite, :benchmark :process-command, :per-second 3049.6397544136544, :p99-us 2480.208, :runtime :jvm, :kind :latency, :p50-us 186.708, :events-appended 1000000, :max-us 6073007.334, :ms 327907.582708}
+{:component :process, :benchmark :command-processor, :runtime :jvm, :options {:backend :sqlite, :sqlite-file "/tmp/grain-bench/cmd-jvm.db", :commands 1000000}, :exit 0, :wall-s 332.194336375, :max-rss-mb 558.421875, :recorded-at "2026-12-09T21:17:41.525164Z"}
+{:n 1000000, :component :command-processor-postgres, :benchmark :process-command, :per-second 554.6185485215409, :p99-us 4620.75, :runtime :jvm, :kind :latency, :p50-us 1604.625, :events-appended 1000000, :max-us 159772.916, :ms 1803041.031833}
+{:component :process, :benchmark :command-processor, :runtime :jvm, :options {:backend :postgres, :commands 1000000}, :exit 0, :wall-s 1807.394011708, :max-rss-mb 555.0, :recorded-at "2026-12-09T22:11:03.599050Z"}
+{:component :command-processor-postgres, :benchmark :process-command, :kind :latency, :n 1000000, :ms 5881542.828, :per-second 170.02341549556425, :p50-us 4914.0, :p99-us 14670.0, :max-us 243993.0, :events-appended 1000000, :runtime :jolt}
+{:component :process, :benchmark :command-processor, :runtime :jolt, :options {:backend :postgres, :commands 1000000}, :exit 0, :wall-s 5882.953574333, :max-rss-mb 361.484375, :recorded-at "2026-12-09T23:49:07.029183Z"}
+{:component :command-processor-sqlite, :benchmark :process-command, :kind :latency, :n 1000000, :ms 1215865.639, :per-second 822.4592980705165, :p50-us 1034.0, :p99-us 5786.0, :max-us 71157.0, :events-appended 1000000, :runtime :jolt}
+{:component :process, :benchmark :command-processor, :runtime :jolt, :options {:backend :sqlite, :sqlite-file "/tmp/grain-bench/cmd-jolt.db", :commands 1000000}, :exit 0, :wall-s 1217.429730833, :max-rss-mb 444.296875, :recorded-at "2026-12-10T00:11:24.041631Z"}

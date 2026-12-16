@@ -1,0 +1,97 @@
+(ns ai.obney.grain.event-notifier-postgres.libpq
+  "LISTEN/NOTIFY on Jolt, where pgjdbc's PGConnection.getNotifications is
+  unavailable. A listener holds a jolt-lang/db connection and reads its
+  notifications through libpq directly (PQconsumeInput, PQnotifies)."
+  (:require [jolt.ffi :as ffi]
+            [db.jdbc]
+            [db.pg :as pg]
+            [jdbc.core :as jc]
+            [jdbc.proto :as proto]
+            [clojure.string :as str]))
+
+;; PQconsumeInput reads whatever the socket has; :blocking so a slow read never
+;; holds up the collector.
+(ffi/defcfn PQconsumeInput "PQconsumeInput" [:pointer] :int :blocking)
+(ffi/defcfn PQnotifies "PQnotifies" [:pointer] :pointer)
+(ffi/defcfn PQfreemem "PQfreemem" [:pointer] :void)
+(ffi/defcfn PQerrorMessage "PQerrorMessage" [:pointer] :string)
+(ffi/defcfn PQsocket "PQsocket" [:pointer] :int)
+;; poll(2) from libc: waits on the connection's socket instead of sleeping.
+(ffi/defcfn poll-fds "poll" [:pointer :uint :int] :int :blocking)
+
+;; poll.h: struct pollfd { int fd; short events; short revents; }, and POLLIN,
+;; 0x0001 on Linux and macOS alike.
+(def ^:private pollfd-bytes 8)
+(def ^:private POLLIN 1)
+
+;; libpq-fe.h: typedef struct pgNotify { char *relname; int be_pid;
+;; char *extra; struct pgNotify *next; } PGnotify;
+(def ^:private extra-offset (* 2 (ffi/sizeof :pointer)))
+
+(defn- pct-encode
+  "s percent-encoded for a URI component: every UTF-8 byte outside the
+  unreserved set."
+  [s]
+  (str/join (map (fn [b]
+                   (let [b (bit-and b 255) c (char b)]
+                     (if (or (<= (int \a) b (int \z)) (<= (int \A) b (int \Z))
+                             (<= (int \0) b (int \9)) (#{\- \. \_ \~} c))
+                       (str c)
+                       (format "%%%02X" b))))
+                 (.getBytes (str s) "UTF-8"))))
+
+(defn- uri [{:keys [server-name port-number database-name username password]}]
+  (str "postgresql://" (or server-name "localhost")
+       (when port-number (str ":" port-number))
+       "/" (pct-encode database-name)
+       (let [query (cond-> []
+                     username (conj (str "user=" (pct-encode username)))
+                     password (conj (str "password=" (pct-encode password)))
+                     true (conj "application_name=grain-event-notifier"))]
+         (when (seq query) (str "?" (str/join "&" query))))))
+
+(defn connect
+  "A java.sql.Connection (jolt-lang/db) to the database the connection config
+  names. Autocommit, so a LISTEN takes effect when it runs."
+  [config]
+  (proto/connection (jc/connection (uri config))))
+
+(defn- handle [conn] (jolt.host/ref-get conn :handle))
+
+(defn listen!
+  "LISTEN on channel over conn."
+  [conn channel]
+  (pg/exec (handle conn) (str "LISTEN " channel) [])
+  conn)
+
+(defn await-input
+  "Wait up to timeout-ms for conn's socket to have something to read: a
+  notification, or the end of a lost connection, which the next
+  notifications call then reports."
+  [conn timeout-ms]
+  (let [fd (PQsocket (handle conn))]
+    (when (neg? fd)
+      (throw (java.sql.SQLException. "LISTEN connection has no socket")))
+    (let [pollfd (ffi/alloc pollfd-bytes)]
+      (try
+        (ffi/write pollfd :int fd 0)
+        (ffi/write pollfd :short POLLIN 4)
+        ;; -1 (EINTR and the like) is a spurious wakeup; the caller polls again.
+        (poll-fds pollfd 1 (int timeout-ms))
+        nil
+        (finally (ffi/free pollfd))))))
+
+(defn notifications
+  "The payloads of the notifications conn has received since the last call,
+  oldest first. Never waits for one."
+  [conn]
+  (let [h (handle conn)]
+    (when (zero? (PQconsumeInput h))
+      (throw (java.sql.SQLException. (str "LISTEN connection failed: " (PQerrorMessage h)))))
+    (loop [out []]
+      (let [n (PQnotifies h)]
+        (if (ffi/null? n)
+          out
+          (let [payload (ffi/ptr->string (ffi/read n :pointer extra-offset))]
+            (PQfreemem n)
+            (recur (conj out payload))))))))

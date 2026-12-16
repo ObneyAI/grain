@@ -21,7 +21,9 @@
 --
 -- Excludes (implementation / plumbing, governed elsewhere):
 --   - the database LISTEN/NOTIFY transport, the dedicated connection, polling
---     intervals, the background thread and its daemon/lifecycle mechanics
+--     intervals, backoff timing, the background thread and its
+--     daemon/lifecycle mechanics (that a lost connection is recovered is
+--     governed: see ListenerRecovers)
 --   - the local pub/sub fan-out mechanism itself (topic routing, channels);
 --     this component DEMANDS its delivery from the LocalBus contract and owns
 --     none of it
@@ -41,6 +43,7 @@
 --   incremental read from last watermark        -> rule CatchUpTenant (read_after cursor) + GapFreeWithinBridge
 --   internal tx markers are not delivered       -> rule CatchUpTenant (domain_events filter) + InternalEventsNotDelivered
 --   a handler error does not stop the listener  -> surface LocalDelivery @guarantee ResilientStream
+--   a lost connection is reopened and caught up -> surface AppendNotification @guarantee ListenerRecovers
 
 ------------------------------------------------------------
 -- External Entities
@@ -257,6 +260,16 @@ surface AppendNotification {
         -- A notification, the catch-up read it triggers, and every delivery it
         -- produces are scoped to a single tenant. One tenant's events are never
         -- read under, or delivered as, another tenant's.
+
+    @guarantee ListenerRecovers
+        -- Losing the listening connection does not stop the listener. It
+        -- reopens the connection and resumes listening, waiting between
+        -- failed attempts with a growing, bounded delay rather than retrying
+        -- in a tight loop. Notifications sent while it was disconnected are
+        -- lost with the connection, so once it is listening again the bridge
+        -- catches up every tenant it holds a watermark for, as if each had
+        -- been notified. A tenant with no watermark is read from the start on
+        -- its next notification.
 }
 
 -- The boundary where the bridge republishes a tenant's caught-up events onto

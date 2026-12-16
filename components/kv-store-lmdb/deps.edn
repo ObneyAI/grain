@@ -1,6 +1,18 @@
 {:paths ["src" "resources"]
  :deps {org.lmdbjava/lmdbjava {:mvn/version "0.9.2"}
         org.lmdbjava/lmdbjava-native-osx-x86_64 {:mvn/version "0.9.29-1"}}
+
+ ;; On Jolt the store calls liblmdb directly (core.jolt). A system liblmdb is
+ ;; used when present; otherwise the lmdb-native task extracts this platform's
+ ;; build from lmdbjava's own native jar, the library the JVM store loads.
+ :jolt/native [{:name "lmdb"
+                :darwin ["liblmdb.dylib" "/opt/homebrew/lib/liblmdb.dylib"
+                         "/usr/local/lib/liblmdb.dylib" "native/liblmdb.dylib"]
+                :linux ["liblmdb.so.0" "liblmdb.so" "native/liblmdb.so"]
+                :build "lmdb-native"}]
+
+ :tasks {lmdb-native {:doc "Extract liblmdb for this platform from org.lmdbjava/native"
+                      :task (load-file "native/extract.clj")}}
+
  :aliases {:test {:extra-paths ["test"]
                   :extra-deps {}}}}
-

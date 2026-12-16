@@ -1,0 +1,52 @@
+(ns ai.obney.grain.event-store-postgres-v3.libpq
+  "Connection settings Jolt's PostgreSQL driver (jolt-lang/db, over libpq)
+  does not make itself.
+
+  pgjdbc reports a server error's SQLState through SQLException.getSQLState;
+  jolt-lang/db reports only libpq's error text. With libpq's verbose error
+  verbosity that text carries the SQLState (\"ERROR:  55P03: canceling
+  statement due to lock timeout\"), whatever language the server writes its
+  messages in, and write-retry reads it from there."
+  (:require [jolt.ffi :as ffi]
+            [jdbc.proto :as proto]
+            [clojure.string :as str]))
+
+;; libpq-fe.h: PGVerbosity
+(def ^:private PQERRORS-VERBOSE 2)
+
+;; Only touches client-side connection state, so not :blocking.
+(ffi/defcfn PQsetErrorVerbosity "PQsetErrorVerbosity" [:pointer :int] :int)
+
+(defn verbose-errors!
+  "Make libpq include the SQLState in conn's error messages. conn is a
+  clojure.jdbc connection over jolt-lang/db, as db.datasource opens it."
+  [conn]
+  (PQsetErrorVerbosity (jolt.host/ref-get (proto/connection conn) :handle) PQERRORS-VERBOSE)
+  conn)
+
+(defn- pct-encode
+  "s percent-encoded for a URI component: every UTF-8 byte outside the
+  unreserved set."
+  [s]
+  (str/join (map (fn [b]
+                   (let [b (bit-and b 255) c (char b)]
+                     (if (or (<= (int \a) b (int \z)) (<= (int \A) b (int \Z))
+                             (<= (int \0) b (int \9)) (#{\- \. \_ \~} c))
+                       (str c)
+                       (format "%%%02X" b))))
+                 (.getBytes (str s) "UTF-8"))))
+
+(defn uri
+  "The postgresql:// URI to connect with, from the event store's server-name,
+  port-number, database-name, username and password. The credentials go in
+  the query string: clojure.jdbc reads a URI's host, port and database and
+  drops its user information, and jolt-lang/db reads user and password from
+  the query."
+  [{:keys [server-name port-number database-name username password]}]
+  (str "postgresql://" (or server-name "localhost")
+       (when port-number (str ":" port-number))
+       "/" (pct-encode database-name)
+       (let [query (cond-> []
+                     username (conj (str "user=" (pct-encode username)))
+                     password (conj (str "password=" (pct-encode password))))]
+         (when (seq query) (str "?" (str/join "&" query))))))

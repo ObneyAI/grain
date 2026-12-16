@@ -4,6 +4,7 @@
             [ai.obney.grain.event-store-v3.interface.protocol :as p :refer [start-event-store]]
             [ai.obney.grain.anomalies.interface :refer [anomaly?]]
             [ai.obney.grain.pubsub.interface :as pubsub]
+            [ai.obney.grain.event-store-v3.interface.write-retry :as retry]
             [malli.core :as mc]
             [cognitect.anomalies :as anom]
             [com.brunobonacci.mulog :as u])
@@ -50,7 +51,7 @@
     (cond
       (nil? cause) false
       (instance? SQLException cause)
-      (let [sql-state (.getSQLState ^SQLException cause)]
+      (let [sql-state (retry/sql-state cause)]
         (or (and sql-state (.startsWith sql-state "08"))
             (recur (.getCause ^Throwable cause))))
       :else (recur (.getCause ^Throwable cause)))))

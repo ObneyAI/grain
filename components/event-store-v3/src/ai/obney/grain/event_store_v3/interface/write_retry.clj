@@ -48,19 +48,56 @@
                (conj seen error) (conj result error)))
       result)))
 
+(defn- sqlite-busy?
+  "SQLITE_BUSY or SQLITE_LOCKED. sqlite-jdbc reports the result code; Jolt's
+  native driver reports none (0), so there the fixed sqlite3_errmsg text for
+  those two codes identifies them."
+  [^SQLException e]
+  (let [code (.getErrorCode e)]
+    (if (zero? code)
+      (boolean (some->> (.getMessage e) (re-find #"database (table |schema )?is locked")))
+      (contains? #{5 6} (bit-and 255 code)))))
+
+(defn- libpq-connection-state
+  "The SQLState pgjdbc reports for a connection failure libpq reports in
+  message, or nil: Jolt's libpq driver reports these client-side failures as
+  text alone."
+  [message]
+  (cond
+    ;; Could not reach the server. A FATAL is the server refusing the
+    ;; connection (authentication, unknown database), which pgjdbc reports
+    ;; under that refusal's own SQLState.
+    (and (re-find #"^pg connect failed: " message)
+         (not (re-find #"FATAL:" message))) "08001"
+    (re-find #"server closed the connection unexpectedly|no connection to the server|could not (?:send data to|receive data from) server"
+             message) "08006"
+    ;; libpq answers a query on a connection already lost with no text.
+    (re-matches #"pg query failed:\s*" message) "08003"))
+
+(defn sql-state
+  "The SQLState of e. pgjdbc reports it through getSQLState. Jolt's native
+  libpq driver reports none: its connections carry the server's in the error
+  text (\"ERROR:  55P03: ...\") with libpq's verbose error verbosity, and
+  libpq's own connection failures map to the codes pgjdbc gives them."
+  [^SQLException e]
+  (or (not-empty (.getSQLState e))
+      (when-let [message (.getMessage e)]
+        (or (second (re-find #"(?m)\b(?:ERROR|FATAL|PANIC):\s+([0-9A-Z]{5}):" message))
+            (libpq-connection-state message)))))
+
 (defn sql-contention? [backend throwable]
   (let [errors (exception-chain throwable)]
     (and
      (not-any? #(or (::unsafe (ex-data %))
                     (instance? InterruptedException %)
                     (and (instance? SQLException %)
-                         (some-> (.getSQLState ^SQLException %) (.startsWith "08"))))
+                         (some-> (sql-state %) (.startsWith "08"))))
                errors)
      (boolean
       (some #(and (instance? SQLException %)
                   (case backend
-                    :postgres (= "55P03" (.getSQLState ^SQLException %))
-                    :sqlite (contains? #{5 6} (bit-and 255 (.getErrorCode ^SQLException %)))
+                    :postgres (= "55P03" (sql-state %))
+                    :sqlite (sqlite-busy? %)
                     false))
             errors)))))
 

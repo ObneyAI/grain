@@ -1,0 +1,34 @@
+(ns ai.obney.grain.fressian-util.jolt-test
+  "The Jolt codec writes without a checksum, which must not change a byte:
+  encode must match fress/write with the same handlers, from any thread."
+  (:require [clojure.test :refer [deftest is]]
+            [ai.obney.grain.fressian-util.interface :as fressian]
+            [fress.api :as fress])
+  (:import [java.time Instant OffsetDateTime ZoneOffset]))
+
+(def ^:private values
+  [nil true 42 -7 3.5 "text" :kw :ns/kw 'sym (java.util.UUID/randomUUID)
+   (bigdec "123.4500") (biginteger 12345678901234567890) (byte-array [1 2 3])
+   (Instant/parse "2026-12-09T10:00:00Z")
+   (OffsetDateTime/of 2026 12 9 10 0 0 0 (ZoneOffset/ofHours 2))
+   [1 [2 [3]]] #{:a :b} {:a {:b [1 2 #{3}]} "k" (list 1 2)}
+   {:event/id (java.util.UUID/randomUUID) :event/tags #{[:user "u"]}
+    :at (OffsetDateTime/of 2026 1 1 0 0 0 0 ZoneOffset/UTC)}])
+
+(deftest encode-writes-the-bytes-fress-write-does
+  (doseq [v values]
+    (is (= (vec (fress/write v :handlers fressian/write-handlers))
+           (vec (fressian/encode v)))
+        (pr-str v))))
+
+(deftest encode-and-decode-concurrently
+  (let [expected (mapv #(vec (fress/write % :handlers fressian/write-handlers)) values)
+        runs (doall (for [_ (range 8)]
+                      (future (dotimes [_ 50]
+                                (doseq [[v bytes] (map vector values expected)]
+                                  (let [out (fressian/encode v)]
+                                    (when-not (= bytes (vec out))
+                                      (throw (ex-info "bytes differ" {:value v})))
+                                    (fressian/decode out))))
+                              :ok)))]
+    (is (every? #(= :ok (deref % 30000 :timeout)) runs))))
