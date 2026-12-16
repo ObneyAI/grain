@@ -2,7 +2,7 @@
 # Used by docker-compose.cp-test-jolt.yml: CP_TEST_RUNTIME=jolt scripts/live-test.clj
 FROM ubuntu:24.04
 
-ARG JOLT_VERSION=0.8.34
+ARG JOLT_VERSION=0.8.35
 ARG TARGETARCH
 
 # git and curl fetch the node's dependencies; libpq, liblmdb and libsqlite3 are

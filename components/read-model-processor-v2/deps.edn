@@ -1,10 +1,8 @@
 {:paths ["src" "resources"]
  :deps {metosin/malli {:mvn/version "0.16.4"}
         org.roaringbitmap/RoaringBitmap {:mvn/version "1.6.20"}}
- ;; On Jolt these classes come from jolt_host.jolt, loaded on the first
- ;; reference to any of them.
+ ;; On Jolt this class comes from jolt_host.jolt, loaded on its first reference.
  :jolt/provides {ai.obney.grain.read-model-processor-v2.jolt-host
-                 ["org.roaringbitmap.RoaringBitmap" "java.util.HexFormat"
-                  "java.util.concurrent.ThreadLocalRandom"]}
+                 ["org.roaringbitmap.RoaringBitmap"]}
  :aliases {:test {:extra-paths ["test"]
                   :extra-deps {}}}}

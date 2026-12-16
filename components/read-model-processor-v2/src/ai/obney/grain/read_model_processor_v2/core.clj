@@ -3941,9 +3941,7 @@
 
 (defn- keyed-apply-batch!
   ([ctx name d b validate-state! validate-result! events]
-   ;; Through the var, as a JVM self-call is: tests observe the 8-argument
-   ;; call by redefining the var, and Jolt would otherwise call it directly.
-   (#'keyed-apply-batch! ctx name d b validate-state! validate-result! events nil))
+   (keyed-apply-batch! ctx name d b validate-state! validate-result! events nil))
   ([ctx name d b validate-state! validate-result! events through]
    (keyed-write-batch! ctx name d b validate-state! validate-result! events through
                        (prepare-batch-outside-write ctx name d b validate-state! validate-result! events))))

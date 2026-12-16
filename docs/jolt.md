@@ -6,6 +6,8 @@ build read models on Jolt from the same source it runs on the JVM. Jolt-only
 code lives in `.jolt` files and `:jolt` reader branches, so the JVM build is
 unchanged.
 
+Grain needs Jolt 0.8.35 or later.
+
 ## Running an application
 
 Jolt loads a library's Clojure source from the same `deps.edn` coordinates
@@ -67,8 +69,6 @@ Pedestal and SLF4J log lines the Jolt webserver prints.
 | Component | On Jolt |
 | --- | --- |
 | webserver | Pedestal's interceptor chain on ring-chez-adapter, one fiber per connection, instead of Jetty. Pedestal's metrics, tracing and SLF4J are stubbed (`jolt/pedestal_host.jolt`). SSE streams are written as chunked bodies. |
-| datastar | Closed-channel checks read core.async's channel record, as Jolt's core.async has no `closed?` protocol method. |
-| schema-util | `::channel` validates against core.async's `ReadPort`. |
 | fressian-util | jolt-fressian, wire-compatible with the JVM, with the same `grain/odt` and `grain/instant` tags and BigDecimal support. |
 | kv-store-lmdb | liblmdb through `jolt.ffi` (`core.jolt`, `lmdb.jolt`). The database file format is LMDB's, the same on both runtimes. A system liblmdb is used when present; otherwise the `lmdb-native` task extracts the platform build from lmdbjava's native jar, the library the JVM loads, on first use. LMDB conditions raise `ex-info` with `:kv-store/error` (`:map-full`, `:readers-full`) and `:lmdb/rc`. |
 | event-store-sqlite-v3 | jolt-lang/db's `next.jdbc` over libsqlite3, through its connection pool with the size HikariCP gets on the JVM (4 by default). Each connection gets the 3000 ms busy timeout and the `foreign_keys` pragma, once, as sqlite-jdbc and HikariCP set them on the JVM. Reads stream row by row. |
@@ -76,7 +76,7 @@ Pedestal and SLF4J log lines the Jolt webserver prints.
 | event-store-postgres-v3 | jolt-lang/db's `next.jdbc` over libpq, through its connection pool, which takes HikariCP's pool options (`maximum-pool-size`, `connection-timeout`, `idle-timeout`, `max-lifetime`) and reports the same pool gauges. Each connection sets libpq's verbose error verbosity once, which puts the SQLState in error text. Reads stream through a cursor. Array parameters bind as vectors. |
 | event-notifier-postgres | LISTEN on a jolt-lang/db connection; notifications are read through libpq (`PQconsumeInput`, `PQnotifies`) as soon as they arrive, waiting on the connection's socket with `poll` for up to 100 ms at a time, as pgjdbc's `getNotifications(100)` does on the JVM. |
 | periodic-task | A UNIX cron implementation (`cron.jolt`) replaces cron-utils: five fields, lists, ranges, steps, month and day names, day-of-month or day-of-week as in Vixie cron. It accepts the expressions cron-utils' `CronType/UNIX` accepts and gives the same fire times, across daylight-saving transitions too. |
-| read-model-processor-v2 | RoaringBitmap, `java.util.HexFormat` and `ThreadLocalRandom` stand-ins (`jolt_host.jolt`). The RoaringBitmap stand-in keeps Roaring's array and bitset containers (arrays grow in place; small sets combine by sorted merge), reads and writes Roaring's portable format, and produces the same bytes as the JVM for bitmaps without run containers; `roaring_bitmap_test.clj` checks it against Roaring on both runtimes. Key encoding and text search go through `strings.jolt` so keys, their order and search terms match the JVM. Deferred-build ownership reads process start times as the JDK does (`sysctl` on macOS, `/proc` on Linux), to the same millisecond, so JVM and Jolt processes can share an LMDB cache directory. |
+| read-model-processor-v2 | A RoaringBitmap stand-in (`jolt_host.jolt`). The RoaringBitmap stand-in keeps Roaring's array and bitset containers (arrays grow in place; small sets combine by sorted merge), reads and writes Roaring's portable format, and produces the same bytes as the JVM for bitmaps without run containers; `roaring_bitmap_test.clj` checks it against Roaring on both runtimes. Key encoding and text search go through `strings.jolt` so keys, their order and search terms match the JVM. Deferred-build ownership reads process start times as the JDK does (`sysctl` on macOS, `/proc` on Linux), to the same millisecond, so JVM and Jolt processes can share an LMDB cache directory. |
 
 ## Limits
 
@@ -86,13 +86,6 @@ Pedestal and SLF4J log lines the Jolt webserver prints.
 - On a platform other than macOS and Linux, deferred-build ownership reads
   process start times from `ps`, to the second. Such a Jolt process cannot
   share an LMDB cache directory with JVM processes.
-- Jolt 0.8.34 evaluates the arguments of a constructor or instance-method
-  call right to left; function and static-method calls are left to right as
-  in Clojure. `(UUID. (.getLong in) (.getLong in))` swaps the halves. Bind
-  side-effecting arguments in a `let` before an interop call.
-- A self-call inside a `defn` is direct on Jolt, where the JVM goes through
-  the var, so `with-redefs` of that var does not see it. Call through the var
-  (`(#'f …)`) where tests observe a function's inner calls.
 - PostgreSQL needs libpq. On macOS Homebrew installs it keg-only, so point
   the loader at it: `DYLD_FALLBACK_LIBRARY_PATH=$(brew --prefix libpq)/lib`. macOS drops `DYLD_*` variables when
   it starts a system binary such as `nohup` or `env`, so set the variable in

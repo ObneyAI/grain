@@ -1,8 +1,7 @@
 (ns ai.obney.grain.read-model-processor-v2.jolt-host
-  "Jolt stand-ins for the Java classes the read-model processor uses that Jolt
-  does not provide: org.roaringbitmap.RoaringBitmap, java.util.HexFormat and
-  java.util.concurrent.ThreadLocalRandom. Loaded on the first reference to
-  any of them through :jolt/provides in this component's deps.edn.
+  "A Jolt stand-in for org.roaringbitmap.RoaringBitmap, which the read-model
+  processor uses and Jolt does not provide. Loaded on the first reference to it
+  through :jolt/provides in this component's deps.edn.
 
   RoaringBitmap covers the surface core.clj uses: add, remove, contains, or,
   andNot, isEmpty, getCardinality, toArray, removeRunCompression,
@@ -387,57 +386,3 @@
   (clojure.core/__register-class-ctor! class-name (fn [] (RoaringBitmap. (sorted-map))))
   (clojure.core/__register-class-statics! class-name {"andCardinality" and-cardinality
                                                       "bitmapOf" bitmap-of}))
-
-;; --- HexFormat ---------------------------------------------------------------------
-
-(def ^:private hex-digits "0123456789abcdef")
-
-(defn- format-hex [_ ^bytes bs]
-  (let [sb (StringBuilder. (* 2 (alength bs)))]
-    (dotimes [i (alength bs)]
-      (let [b (bit-and 0xff (aget bs i))]
-        (.append sb (.charAt ^String hex-digits (bit-shift-right b 4)))
-        (.append sb (.charAt ^String hex-digits (bit-and b 15)))))
-    (.toString sb)))
-
-(defn- parse-hex [_ ^CharSequence s]
-  (let [s (str s) n (count s)]
-    (when (odd? n)
-      (throw (IllegalArgumentException. (str "string length not even: " n))))
-    (let [out (byte-array (quot n 2))]
-      (dotimes [i (quot n 2)]
-        (let [hi (Character/digit (.charAt ^String s (* 2 i)) 16)
-              lo (Character/digit (.charAt ^String s (inc (* 2 i))) 16)]
-          (when (or (neg? hi) (neg? lo))
-            (throw (IllegalArgumentException. (str "invalid hexadecimal digit in: " s))))
-          (aset out i (unchecked-byte (+ (* 16 hi) lo)))))
-      out)))
-
-(clojure.core/__register-class-methods! :grain.jolt/hex-format
-  {"formatHex" format-hex
-   "parseHex" parse-hex})
-
-(def ^:private hex-format (jolt.host/tagged-table :grain.jolt/hex-format))
-
-(doseq [class-name ["java.util.HexFormat" "HexFormat"]]
-  (clojure.core/__register-class-statics! class-name {"of" (fn [] hex-format)}))
-
-;; --- ThreadLocalRandom -------------------------------------------------------------
-
-(defn- random-int
-  ([_] (unchecked-int (- (long (rand 4294967296)) 2147483648)))
-  ([_ bound] (rand-int bound))
-  ([_ origin bound] (+ origin (long (rand (- bound origin))))))
-
-(clojure.core/__register-class-methods! :grain.jolt/thread-local-random
-  {"nextInt" random-int
-   "nextLong" (fn ([_] (unchecked-long (+ (* (long (rand 4294967296)) 4294967296) (long (rand 4294967296)))))
-                ([_ bound] (long (rand bound)))
-                ([_ origin bound] (+ origin (long (rand (- bound origin))))))
-   "nextDouble" (fn [_] (rand))
-   "nextBoolean" (fn [_] (< (rand) 0.5))})
-
-(def ^:private thread-local-random (jolt.host/tagged-table :grain.jolt/thread-local-random))
-
-(doseq [class-name ["java.util.concurrent.ThreadLocalRandom" "ThreadLocalRandom"]]
-  (clojure.core/__register-class-statics! class-name {"current" (fn [] thread-local-random)}))
