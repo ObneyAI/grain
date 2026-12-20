@@ -2,7 +2,7 @@
 ;; Run every benchmark on the JVM and on Jolt, one fresh process each, and
 ;; collect the results in one EDN file (one map per line).
 ;;
-;;   bb run.bb --out results.edn [--events 1000000] [--work DIR]
+;;   bb run.bb --out results.edn [--events 1000000] [--commands N] [--work DIR]
 ;;             [--only event-store,read-model] [--runtimes jvm,jolt]
 ;;
 ;; Needs Docker (a PostgreSQL 16 container on 127.0.0.1:5436, started here if
@@ -16,6 +16,9 @@
 (def here (str (fs/parent (fs/absolutize *file*))))
 (def opts (into {} (map (fn [[k v]] [(keyword (subs k 2)) v])) (partition 2 *command-line-args*)))
 (def events (parse-long (get opts :events "1000000")))
+;; Commands run one at a time and each does the same work, so a latency
+;; sample far smaller than the event count measures the same thing.
+(def commands (or (some-> (:commands opts) parse-long) events))
 (def out (str (fs/absolutize (or (:out opts) (throw (ex-info "--out is required" {}))))))
 (def work (str (fs/absolutize (get opts :work (str (fs/create-temp-dir {:prefix "grain-bench"}))))))
 (def runtimes (mapv keyword (str/split (get opts :runtimes "jvm,jolt") #",")))
@@ -141,10 +144,10 @@
    ["tailer" (fn [rt] {:sqlite-file (seed-copy rt) :events events})]
    ["todo-processor" (fn [rt] {:sqlite-file (seed-copy rt) :events events})]
    ["webserver" nil]
-   ["command-processor" (fn [rt] {:backend :sqlite :sqlite-file (fresh-file rt "cmd") :commands events}) :sqlite]
-   ["command-processor" (fn [_] (reset-postgres!) {:backend :postgres :commands events}) :postgres]])
+   ["command-processor" (fn [rt] {:backend :sqlite :sqlite-file (fresh-file rt "cmd") :commands commands}) :sqlite]
+   ["command-processor" (fn [_] (reset-postgres!) {:backend :postgres :commands commands}) :postgres]])
 
-(log "results ->" out "| work dir" work "| events" events)
+(log "results ->" out "| work dir" work "| events" events "| commands" commands)
 
 ;; A Mac that sleeps mid-run corrupts the results: Jolt's clock counts the
 ;; time asleep and the JVM's does not. Keep the system awake until this exits.

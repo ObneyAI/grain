@@ -31,6 +31,7 @@ On macOS, Homebrew's libpq is keg-only. The runner sets
 | `--runtimes jvm` | Run on one runtime only. |
 | `--backends sqlite` | Run the event-store and command-processor benchmarks on one store only. |
 | `--events N` | Scale every event count to `N`. |
+| `--commands N` | Run the command-processor benchmarks with `N` commands instead of the event count. |
 
 One benchmark can also be run by hand:
 
