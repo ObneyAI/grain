@@ -7,3 +7,5 @@ node_modules
 .clj-kondo
 .lsp
 **/.jolt
+**/native/libroaring.*
+**/native/croaring-*
