@@ -17,7 +17,7 @@ bb report.bb results.edn
 - Docker, for a PostgreSQL 16 container on `127.0.0.1:5436`. The script starts
   `grain-bench-pg` if it isn't already running.
 - The Clojure CLI.
-- Jolt, with libpq, liblmdb and libsqlite3.
+- Jolt, with the native libraries [`docs/jolt.md`](../../../docs/jolt.md#native-libraries) lists.
 
 On macOS, Homebrew's libpq is keg-only. The runner sets
 `DYLD_FALLBACK_LIBRARY_PATH` for Jolt to `/opt/homebrew/opt/libpq/lib`.

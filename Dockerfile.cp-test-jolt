@@ -1,13 +1,13 @@
 # The control-plane live-test node (Dockerfile.cp-test) on Jolt instead of the JVM.
 # Used by docker-compose.cp-test-jolt.yml: CP_TEST_RUNTIME=jolt scripts/live-test.clj
 # CRoaring, which the read-model processor's RoaringBitmap binds on Jolt, built
-# from the release native/build.sh pins.
+# from the release scripts/install-croaring.sh pins.
 FROM ubuntu:24.04 AS croaring
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
-COPY components/read-model-processor-v2/native/build.sh /tmp/build.sh
-RUN sh /tmp/build.sh /out/libroaring.so /tmp/croaring
+COPY scripts/install-croaring.sh /tmp/install-croaring.sh
+RUN sh /tmp/install-croaring.sh /out
 
 FROM ubuntu:24.04
 
@@ -18,7 +18,7 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl git unzip \
       libpq5 liblmdb0 libsqlite3-0 socat && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
-COPY --from=croaring /out/libroaring.so /usr/local/lib/libroaring.so
+COPY --from=croaring /out/lib/libroaring.so /usr/local/lib/libroaring.so
 RUN ldconfig
 
 COPY scripts/install-jolt.sh /tmp/install-jolt.sh

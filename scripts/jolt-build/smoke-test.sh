@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build the control-plane test node into one executable, run it away from its
 # sources, and check that it starts, serves HTTP and joins the control plane.
-# Needs PostgreSQL: PG_HOST, PG_PORT, PG_USER, PG_PASSWORD and PG_DATABASE.
+# Needs the native libraries docs/jolt.md lists, as the executable does, and
+# PostgreSQL: PG_HOST, PG_PORT, PG_USER, PG_PASSWORD and PG_DATABASE.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -14,13 +15,6 @@ stop() {
 trap stop EXIT
 
 sh "$here/build.sh" "$here/../jolt-node" ai.obney.grain.control-plane-test-base.core "$work/node"
-
-# The executable finds native libraries on the host as `jolt` does, but not the
-# ones Grain builds in its source tree when none is installed.
-components=$(cd "$here/../../components" && pwd)
-native=$components/read-model-processor-v2/native:$components/kv-store-lmdb/native
-export LD_LIBRARY_PATH="$native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export DYLD_FALLBACK_LIBRARY_PATH="$native:/opt/homebrew/opt/libpq/lib:/opt/homebrew/lib:/usr/local/lib:/usr/lib"
 
 port=${HTTP_PORT:-18099}
 cd "$work"

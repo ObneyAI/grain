@@ -133,6 +133,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libpq5 liblmdb0 libsqlite3-0
+          sudo sh scripts/install-croaring.sh
       - name: Install Jolt
         run: sudo sh scripts/install-jolt.sh
       - name: Run component tests on Jolt

@@ -6,7 +6,51 @@ build read models on Jolt from the same source it runs on the JVM. Jolt-only
 code lives in `.jolt` files and `:jolt` reader branches, which the JVM does
 not load.
 
-Grain needs Jolt 0.8.35 or later.
+Grain needs Jolt 0.8.35 or later, and a few [native libraries](#native-libraries)
+installed on the machine.
+
+## Native libraries
+
+On the JVM, Grain's databases arrive as jars. On Jolt, Grain calls their C
+libraries, and you install them. Grain never downloads or builds one itself.
+
+| Library | Needed for | Ubuntu / Debian | macOS |
+| --- | --- | --- | --- |
+| SQLite | either event store: Jolt's database library loads it even when only PostgreSQL is used | `libsqlite3-0` | part of macOS |
+| libpq | the PostgreSQL event store and notifier | `libpq5` | `brew install libpq` |
+| LMDB | `kv-store-lmdb`, the read-model cache | `liblmdb0` | `brew install lmdb` |
+| CRoaring | read models (`read-model-processor-v2`) | `scripts/install-croaring.sh` | `brew install croaring` |
+
+Ubuntu 24.04 packages a CRoaring from 2019, which is too old.
+`scripts/install-croaring.sh` builds the release Grain is tested with, after
+checking its digest, and installs it under `/usr/local` or the prefix you pass.
+It needs `curl` and a C compiler; running Grain does not.
+
+When a library is missing, the application stops as the component that needs it
+loads, with an error such as `required native library lmdb not found`. To use
+a copy somewhere unusual, name it in a `deps.local.edn` beside the
+application's `deps.edn`, with `:darwin` or `:linux`:
+
+```clojure
+{:jolt/native [{:name "lmdb" :linux ["/opt/lmdb/lib/liblmdb.so"]}]}
+```
+
+In a Dockerfile, a separate stage keeps the compiler out of the image:
+
+```dockerfile
+FROM ubuntu:24.04 AS croaring
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev
+COPY path/to/grain/scripts/install-croaring.sh /tmp/
+RUN sh /tmp/install-croaring.sh /out
+
+FROM ubuntu:24.04
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libpq5 liblmdb0 libsqlite3-0
+COPY --from=croaring /out/lib/libroaring.so /usr/local/lib/libroaring.so
+```
+
+`Dockerfile.cp-test-jolt` is a complete example.
 
 ## Running an application
 
@@ -70,13 +114,13 @@ Pedestal and SLF4J log lines the Jolt webserver prints.
 | --- | --- |
 | webserver | Pedestal's interceptor chain on ring-chez-adapter, one fiber per connection, instead of Jetty. Pedestal's metrics, tracing and SLF4J are stubbed (`jolt/pedestal_host.jolt`). SSE streams are written as chunked bodies. |
 | fressian-util | jolt-fressian, wire-compatible with the JVM, with the same `grain/odt` and `grain/instant` tags and BigDecimal support. |
-| kv-store-lmdb | liblmdb through `jolt.ffi` (`core.jolt`, `lmdb.jolt`). The database file format is LMDB's, the same on both runtimes. A system liblmdb is used when present; otherwise the `lmdb-native` task extracts the platform build from lmdbjava's native jar, the library the JVM loads, on first use. LMDB conditions raise `ex-info` with `:kv-store/error` (`:map-full`, `:readers-full`) and `:lmdb/rc`. |
+| kv-store-lmdb | liblmdb through `jolt.ffi` (`core.jolt`, `lmdb.jolt`). The database file format is LMDB's, the same on both runtimes. LMDB conditions raise `ex-info` with `:kv-store/error` (`:map-full`, `:readers-full`) and `:lmdb/rc`. |
 | event-store-sqlite-v3 | jolt-lang/db's `next.jdbc` over libsqlite3, through its connection pool with the size HikariCP gets on the JVM (4 by default). Each connection gets the 3000 ms busy timeout and the `foreign_keys` pragma, once, as sqlite-jdbc and HikariCP set them on the JVM. Reads stream row by row. |
 | event-store-v3 | Jolt's drivers report no SQLState or SQLite result code, so contention and connection failures are recognised from the error text: SQLite's lock messages, the SQLState in a Postgres error, and libpq's own connection failures, which map to the SQLStates pgjdbc gives them. |
 | event-store-postgres-v3 | jolt-lang/db's `next.jdbc` over libpq, through its connection pool, which takes HikariCP's pool options (`maximum-pool-size`, `connection-timeout`, `idle-timeout`, `max-lifetime`) and reports the same pool gauges. Each connection sets libpq's verbose error verbosity once, which puts the SQLState in error text. Reads stream through a cursor. Array parameters bind as vectors. |
 | event-notifier-postgres | LISTEN on a jolt-lang/db connection; notifications are read through libpq (`PQconsumeInput`, `PQnotifies`) as soon as they arrive, waiting on the connection's socket with `poll` for up to 100 ms at a time, as pgjdbc's `getNotifications(100)` does on the JVM. |
 | periodic-task | A UNIX cron implementation (`cron.jolt`) replaces cron-utils: five fields, lists, ranges, steps, month and day names, day-of-month or day-of-week as in Vixie cron. It accepts the expressions cron-utils' `CronType/UNIX` accepts and gives the same fire times, across daylight-saving transitions too. |
-| read-model-processor-v2 | RoaringBitmap over CRoaring, the C Roaring library, through `jolt.ffi` (`jolt_host.jolt`). CRoaring and the Java library share Roaring's portable format, so a bitmap written by one reads in the other; `roaring_bitmap_test.clj` checks it against a sorted set and against bytes written by the Java library, on both runtimes. A system libroaring is used when present; otherwise the `roaring-native` task builds the pinned CRoaring release (`native/build.sh`) into `native/`, which needs a C compiler. Key encoding and text search go through `strings.jolt` so keys, their order and search terms match the JVM. Deferred-build ownership reads process start times as the JDK does (`sysctl` on macOS, `/proc` on Linux), to the same millisecond, so JVM and Jolt processes can share an LMDB cache directory. |
+| read-model-processor-v2 | RoaringBitmap over CRoaring, the C Roaring library, through `jolt.ffi` (`jolt_host.jolt`). CRoaring and the Java library share Roaring's portable format, so a bitmap written by one reads in the other; `roaring_bitmap_test.clj` checks it against a sorted set and against bytes written by the Java library, on both runtimes. Key encoding and text search go through `strings.jolt` so keys, their order and search terms match the JVM. Deferred-build ownership reads process start times as the JDK does (`sysctl` on macOS, `/proc` on Linux), to the same millisecond, so JVM and Jolt processes can share an LMDB cache directory. |
 
 ## Fibers
 
@@ -115,8 +159,8 @@ It wraps `jolt build`, which cannot yet compile two libraries Grain uses
 (ring-buffer and clj-uuid), and changes the forms concerned in copies of their
 sources. Options after the output file are passed on.
 
-- The executable needs the native libraries on its host, as `jolt` does:
-  libroaring, liblmdb and libsqlite3 or libpq. `jolt build` lists them.
+- The executable needs the same [native libraries](#native-libraries) on its
+  host as `jolt` does. `jolt build` lists them.
 - With `--opt`, Jolt 0.8.35 breaks functions defined with `definline`: each
   call throws an `ArityException`. Grain uses none; check your own code.
 - A namespace that is only required at runtime needs `--include`.
@@ -144,10 +188,6 @@ settings the JVM integration tests use.
 - On a platform other than macOS and Linux, deferred-build ownership reads
   process start times from `ps`, to the second. Such a Jolt process cannot
   share an LMDB cache directory with JVM processes.
-- PostgreSQL needs libpq. On macOS Homebrew installs it keg-only, so point
-  the loader at it: `DYLD_FALLBACK_LIBRARY_PATH=$(brew --prefix libpq)/lib`. macOS drops `DYLD_*` variables when
-  it starts a system binary such as `nohup` or `env`, so set the variable in
-  the shell that runs `jolt` itself.
 - mulog's `:console-json` publisher (mulog-adv-console) needs Jackson, which
   Jolt lacks; use `:console` or another publisher.
 

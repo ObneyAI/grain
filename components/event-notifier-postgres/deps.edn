@@ -2,5 +2,13 @@
  :deps {org.postgresql/postgresql {:mvn/version "42.7.4"}
         hikari-cp/hikari-cp {:mvn/version "3.2.0"}
         com.brunobonacci/mulog {:mvn/version "0.9.0"}}
+ ;; On Jolt this component needs libpq installed: see "Native libraries" in
+ ;; docs/jolt.md. jolt-lang/db declares it optional, so without this a missing
+ ;; libpq would only show when the first connection is opened. Homebrew's is
+ ;; keg-only, outside the loader's path.
+ :jolt/native [{:name "libpq"
+                :darwin ["libpq.5.dylib" "/opt/homebrew/opt/libpq/lib/libpq.5.dylib"
+                         "/usr/local/opt/libpq/lib/libpq.5.dylib"]
+                :linux ["libpq.so.5" "libpq.so"]}]
  :aliases {:test {:extra-paths ["test"]
                   :extra-deps {}}}}

@@ -5,16 +5,11 @@
  :jolt/provides {ai.obney.grain.read-model-processor-v2.jolt-host
                  ["org.roaringbitmap.RoaringBitmap"]}
 
- ;; jolt_host.jolt wraps CRoaring, the C Roaring library. A system libroaring is
- ;; used when present; otherwise the roaring-native task builds the pinned
- ;; release into native/.
+ ;; jolt_host.jolt wraps CRoaring, the C Roaring library, which must be
+ ;; installed: see "Native libraries" in docs/jolt.md.
  :jolt/native [{:name "roaring"
                 :darwin ["libroaring.dylib" "/opt/homebrew/lib/libroaring.dylib"
-                         "/usr/local/lib/libroaring.dylib" "native/libroaring.dylib"]
-                :linux ["libroaring.so" "/usr/local/lib/libroaring.so" "native/libroaring.so"]
-                :build "roaring-native"}]
-
- :tasks {roaring-native {:doc "Build CRoaring for this platform into native/"
-                         :task (load-file "native/build.clj")}}
+                         "/usr/local/lib/libroaring.dylib"]
+                :linux ["libroaring.so" "/usr/local/lib/libroaring.so"]}]
  :aliases {:test {:extra-paths ["test"]
                   :extra-deps {}}}}

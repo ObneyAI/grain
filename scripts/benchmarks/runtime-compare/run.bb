@@ -6,7 +6,7 @@
 ;;             [--only event-store,read-model] [--runtimes jvm,jolt]
 ;;
 ;; Needs Docker (a PostgreSQL 16 container on 127.0.0.1:5436, started here if
-;; absent), Jolt with libpq, liblmdb and libsqlite3, and on
+;; absent), Jolt with the native libraries docs/jolt.md lists, and on
 ;; macOS DYLD_FALLBACK_LIBRARY_PATH covering Homebrew's keg-only libpq.
 (require '[babashka.process :as p]
          '[babashka.fs :as fs]
