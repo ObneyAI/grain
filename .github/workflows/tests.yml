@@ -138,6 +138,14 @@ jobs:
       - name: Run component tests on Jolt
         working-directory: scripts/jolt-tests
         run: jolt -M:jolt
+      - name: Create a database for the standalone node
+        run: psql -h localhost -U postgres -c 'CREATE DATABASE node_smoke'
+        env:
+          PGPASSWORD: password
+      - name: Build and run a standalone node
+        env:
+          PG_DATABASE: node_smoke
+        run: sh scripts/jolt-build/smoke-test.sh
 
   live-scenario-jolt:
     name: Live scenario on Jolt (live-test.clj)

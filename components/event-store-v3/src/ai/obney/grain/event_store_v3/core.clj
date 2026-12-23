@@ -5,7 +5,7 @@
             [ai.obney.grain.anomalies.interface :refer [anomaly?]]
             [ai.obney.grain.pubsub.interface :as pubsub]
             [ai.obney.grain.event-store-v3.interface.write-retry :as retry]
-            [malli.core :as mc]
+            [ai.obney.grain.schema-util.interface :as schema-util]
             [cognitect.anomalies :as anom]
             [com.brunobonacci.mulog :as u])
   (:import [clojure.lang ExceptionInfo]
@@ -94,14 +94,14 @@
         (or
 
          ;; Invalid arguments
-         (when-let [validation-error (mc/explain ::schemas/append-args args)]
+         (when-let [validation-error (schema-util/explain ::schemas/append-args args)]
            {::anom/category ::anom/incorrect
             ::anom/message "Invalid arguments"
             :explain/data validation-error})
 
          ;; Schema validation issues
          (try (->> events
-                   (mapv #(mc/explain [:and ::schemas/appendable-event (:event/type %)] %))
+                   (mapv #(schema-util/explain [:and ::schemas/appendable-event (:event/type %)] %))
                    (filterv (complement nil?)))
               (catch ExceptionInfo _
                 {::anom/category ::anom/fault
@@ -206,7 +206,7 @@
 (defn read
   [event-store args]
   (let [started-at (System/nanoTime)]
-    (if-let [validation-error (mc/explain ::schemas/read-args args)]
+    (if-let [validation-error (schema-util/explain ::schemas/read-args args)]
       (let [result {::anom/category ::anom/incorrect
                     ::anom/message "Invalid arguments"
                     :explain/data validation-error}]
@@ -228,7 +228,7 @@
 
 (defn ->event
   [{:keys [type body tags] :or {tags #{}} :as args}]
-  (if-let [validation-error (mc/explain ::schemas/->event-args args)]
+  (if-let [validation-error (schema-util/explain ::schemas/->event-args args)]
     {::anom/category ::anom/incorrect
      ::anom/message "Invalid arguments"
      :explain/data validation-error}

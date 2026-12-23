@@ -6,7 +6,7 @@
 ;;             [--only event-store,read-model] [--runtimes jvm,jolt]
 ;;
 ;; Needs Docker (a PostgreSQL 16 container on 127.0.0.1:5436, started here if
-;; absent), ApacheBench (ab), Jolt with libpq, liblmdb and libsqlite3, and on
+;; absent), Jolt with libpq, liblmdb and libsqlite3, and on
 ;; macOS DYLD_FALLBACK_LIBRARY_PATH covering Homebrew's keg-only libpq.
 (require '[babashka.process :as p]
          '[babashka.fs :as fs]
@@ -35,7 +35,10 @@
 
 (def jolt-env
   (merge (into {} (System/getenv))
-         {"BENCH_DYLD" (str/join ":" (remove str/blank? ["/opt/homebrew/opt/libpq/lib"
+         ;; Pedestal logs every request at INFO. The JVM side has no SLF4J
+         ;; provider and discards those lines, so Jolt must not print them.
+         {"GRAIN_LOG_LEVEL" "WARN"
+          "BENCH_DYLD" (str/join ":" (remove str/blank? ["/opt/homebrew/opt/libpq/lib"
                                                           (System/getenv "DYLD_FALLBACK_LIBRARY_PATH")]))}))
 
 (defn command [runtime bench bench-opts]
@@ -96,39 +99,32 @@
     (doseq [suffix ["" "-wal" "-shm"]] (fs/delete-if-exists (str f suffix)))
     f))
 
-(defn ab-results [text]
-  (let [num #(some-> (re-find % text) second parse-double)]
-    {:per-second (num #"Requests per second:\s+([\d.]+)")
-     :failed (num #"Failed requests:\s+(\d+)")
-     :p50-ms (num #"\n\s+50%\s+(\d+)")
-     :p99-ms (num #"\n\s+99%\s+(\d+)")}))
-
 (defn wait-ready [proc]
   (let [rdr (java.io.BufferedReader. (java.io.InputStreamReader. (:out proc)))]
     (loop []
       (when-let [line (.readLine rdr)]
         (if (str/starts-with? line "READY") true (recur))))))
 
-(defn run-webserver! [runtime]
+(def web-cases
+  [{:benchmark :text-c1-keepalive :path "/text" :concurrency 1 :keep-alive? true :n 20000}
+   {:benchmark :text-c32-keepalive :path "/text" :concurrency 32 :keep-alive? true :n 200000}
+   {:benchmark :text-c32-new-connections :path "/text" :concurrency 32 :keep-alive? false :n 20000}
+   {:benchmark :edn-c32-keepalive :path "/edn" :concurrency 32 :keep-alive? true :n 100000}])
+
+(defn run-webserver!
+  "Load one server, with extra more routes than the two the cases use."
+  [runtime extra cases]
   (let [port 18080
-        proc (p/process (into ["/usr/bin/time" "-l"] (command runtime "webserver" {:port port}))
+        proc (p/process (into ["/usr/bin/time" "-l"] (command runtime "webserver" {:port port :extra extra}))
                         {:dir here :env jolt-env :err :string})]
     (try
       (when-not (wait-ready proc) (throw (ex-info "webserver did not start" {})))
-      (let [url #(str "http://127.0.0.1:" port %)
-            ab (fn [n c keep-alive? path]
-                 (:out (p/sh (cond-> ["ab" "-q" "-n" (str n) "-c" (str c)]
-                               keep-alive? (conj "-k")
-                               true (conj (url path))))))]
-        (ab 20000 8 true "/text")                      ; warm-up, not recorded
-        (doseq [[path c keep-alive? n] [["/text" 1 true 20000]
-                                        ["/text" 32 true 100000]
-                                        ["/text" 32 false 20000]
-                                        ["/edn" 32 true 50000]]]
-          (record! (merge {:component :webserver
-                           :benchmark (keyword (str (subs path 1) "-c" c (if keep-alive? "-keepalive" "-new-connections")))
-                           :kind :http :runtime runtime :n n :concurrency c}
-                          (ab-results (ab n c keep-alive? path))))))
+      ;; One JVM client loads either server; it warms itself and the server up
+      ;; before the first recorded case.
+      (doseq [m (edn/read-string
+                 (:out (p/check (p/process ["clojure" "-M:jvm" "-m" "bench.load" (pr-str {:port port :cases cases})]
+                                           {:dir here :out :string :err :inherit}))))]
+        (record! (merge {:component :webserver :kind :http :runtime runtime} m)))
       (finally
         (p/destroy-tree proc)))))
 
@@ -158,6 +154,8 @@
         :when (or (nil? backends) (nil? backend) (backends backend))
         rt runtimes]
   (if (= bench "webserver")
-    (run-webserver! rt)
+    (do (run-webserver! rt 0 web-cases)
+        (run-webserver! rt 100 [{:benchmark :text-c32-keepalive-100-routes :path "/text"
+                                 :concurrency 32 :keep-alive? true :n 200000}]))
     (run-bench! rt bench (opts-fn rt))))
 (log "done")

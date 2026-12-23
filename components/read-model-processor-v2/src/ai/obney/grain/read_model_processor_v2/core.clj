@@ -786,7 +786,8 @@
           (.writeByte out (unsigned-bit-shift-right stored (* 8 k)))
           (recur (dec k)))))))
 
-(definline ^:private long-range-integer? [value]
+;; A macro, not definline: `jolt build --opt` breaks definline functions.
+(defmacro ^:private long-range-integer? [value]
   `(let [value# ~value]
      (and (integer? value#) (<= Long/MIN_VALUE value# Long/MAX_VALUE))))
 

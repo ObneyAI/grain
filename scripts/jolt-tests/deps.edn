@@ -15,7 +15,9 @@
          "../../components/periodic-task/test"
          "../../components/query-processor/test"
          "../../components/read-model-processor-v2/test"
-         "../../components/todo-processor-v2/test"]
+         "../../components/schema-util/test"
+         "../../components/todo-processor-v2/test"
+         "../../components/webserver/test"]
  :deps {poly/anomalies {:local/root "../../components/anomalies"}
         poly/command-processor-v2 {:local/root "../../components/command-processor-v2"}
         poly/core-async-thread-pool {:local/root "../../components/core-async-thread-pool"}

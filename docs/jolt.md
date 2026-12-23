@@ -101,6 +101,29 @@ where pgjdbc reads PKCS-8 DER. Pool settings with no counterpart, such as
 start with an error naming it. The notifier's connection takes the same
 options.
 
+## Standalone executables
+
+`scripts/jolt-build/build.sh` builds an application and everything it uses
+into one executable, which starts in about half the time `jolt -M:jolt` takes
+with warm caches. Throughput is about the same.
+
+```sh
+scripts/jolt-build/build.sh path/to/project my.app.main ./my-app
+```
+
+It wraps `jolt build`, which cannot yet compile two libraries Grain uses
+(ring-buffer and clj-uuid), and changes the forms concerned in copies of their
+sources. Options after the output file are passed on.
+
+- The executable needs the native libraries on its host, as `jolt` does:
+  libroaring, liblmdb and libsqlite3 or libpq. `jolt build` lists them.
+- With `--opt`, Jolt 0.8.35 breaks functions defined with `definline`: each
+  call throws an `ArityException`. Grain uses none; check your own code.
+- A namespace that is only required at runtime needs `--include`.
+
+`scripts/jolt-build/smoke-test.sh` builds the control-plane test node this way
+and checks that it starts and serves. CI runs it.
+
 ## Component tests
 
 ```sh

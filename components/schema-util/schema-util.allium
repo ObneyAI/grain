@@ -57,6 +57,9 @@ contract SchemaRegistry {
     resolve: (name: String) -> Schema?
     -- Test a value against a registered schema; true when the value conforms.
     validate: (name: String, value: Any) -> Boolean
+    -- Explain why a value does not conform to a registered schema; null exactly
+    -- when validate is true.
+    explain: (name: String, value: Any) -> Any?
 
     @invariant UniqueNames
         -- A name resolves to exactly one schema at a time. There is never more
@@ -85,6 +88,14 @@ contract SchemaRegistry {
         -- returns true exactly when the value conforms to that name's current
         -- definition, and is stable for the same name and value while the
         -- definition is unchanged.
+
+    @invariant CompiledOncePerDefinition
+        -- Repeated validation or explanation of the same name does not prepare
+        -- its schema again while the registry is unchanged. This is never
+        -- observable in an answer: after any registration, the next validation
+        -- uses the current definitions, including those of schemas the name
+        -- refers to. Naming an unregistered schema is an error every time, and
+        -- registering it afterwards makes it valid.
 
     @guidance
         -- Registration is the only mutation. Resolution and validation are

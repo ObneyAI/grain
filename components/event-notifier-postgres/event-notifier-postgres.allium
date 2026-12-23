@@ -44,6 +44,8 @@
 --   internal tx markers are not delivered       -> rule CatchUpTenant (domain_events filter) + InternalEventsNotDelivered
 --   a handler error does not stop the listener  -> surface LocalDelivery @guarantee ResilientStream
 --   a lost connection is reopened and caught up -> surface AppendNotification @guarantee ListenerRecovers
+--   TLS and other options apply to the listener -> surface ListeningConnection @guarantee OptionsMatchTheStore
+--   stopping mid-reconnect leaves no connection -> surface ListeningConnection @guarantee StopReleasesTheConnection
 
 ------------------------------------------------------------
 -- External Entities
@@ -270,6 +272,24 @@ surface AppendNotification {
         -- catches up every tenant it holds a watermark for, as if each had
         -- been notified. A tenant with no watermark is read from the start on
         -- its next notification.
+}
+
+-- The listening connection a host opens and closes through the bridge.
+surface ListeningConnection {
+    facing _: Runtime
+
+    @guarantee OptionsMatchTheStore
+        -- The listener takes the connection options the event store takes, and
+        -- treats them the same way: each takes effect or fails the start.
+        -- Transport security above all: a listener asked to verify the server
+        -- never connects without verifying it, on the first connection or on a
+        -- reconnect.
+
+    @guarantee StopReleasesTheConnection
+        -- A stopped listener holds no connection. That includes one it was
+        -- still opening when it was stopped: it is closed as soon as it opens,
+        -- and nothing is delivered from it. An attempt that connects but cannot
+        -- start listening releases its connection too.
 }
 
 -- The boundary where the bridge republishes a tenant's caught-up events onto

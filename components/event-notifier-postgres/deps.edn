@@ -1,5 +1,6 @@
 {:paths ["src" "resources"]
  :deps {org.postgresql/postgresql {:mvn/version "42.7.4"}
+        hikari-cp/hikari-cp {:mvn/version "3.2.0"}
         com.brunobonacci/mulog {:mvn/version "0.9.0"}}
  :aliases {:test {:extra-paths ["test"]
                   :extra-deps {}}}}

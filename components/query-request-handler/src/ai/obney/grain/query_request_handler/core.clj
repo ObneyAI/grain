@@ -5,7 +5,7 @@
             [clojure.core.async :as async]
             [com.brunobonacci.mulog :as u]
             [cognitect.anomalies :as anom]
-            [malli.core :as mc]
+            [ai.obney.grain.schema-util.interface :as schema-util]
             [malli.error :as me]
             [io.pedestal.http.body-params :as body-params]
             [ai.obney.grain.query-processor.interface :as qp]
@@ -82,7 +82,7 @@
      [::request request]
      (try
        (let [query (decode-query (get-in request [:transit-params :query]))]
-         (if-let [error (me/humanize (mc/explain ::query-schema/query query))]
+         (if-let [error (me/humanize (schema-util/explain ::query-schema/query query))]
            (assoc context :response
                   (prep-response
                    (process-query-result

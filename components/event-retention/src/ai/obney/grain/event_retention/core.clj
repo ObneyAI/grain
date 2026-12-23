@@ -50,12 +50,13 @@
   [{:keys [event-store consumer-assessment]} event-type]
   (let [{:keys [schema history/normalized]} (definition! event-type)
         tag-names (get-in normalized [:keep-latest-per :tags])
+        valid? (m/validator schema)
         stored-findings
         (mapcat
          (fn [tenant-id]
            (keep (fn [event]
                    (cond
-                     (not (m/validate schema event))
+                     (not (valid? event))
                      {:type :stored-event/schema-mismatch
                       :event/id (:event/id event)
                       :tenant-id tenant-id}

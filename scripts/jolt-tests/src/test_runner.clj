@@ -10,6 +10,8 @@
   '{ai.obney.grain.fressian-util.jolt-test {}
     ;; fressian-util.interface-test: tests the JVM codec's private functions;
     ;; jolt-test covers the Jolt codec.
+    ai.obney.grain.schema-util.interface-test {}
+    ai.obney.grain.webserver.interface-test {}
     ai.obney.grain.kv-store.interface-test {}
     ai.obney.grain.kv-store-lmdb.jolt-test {}
     ai.obney.grain.periodic-task.cron-test {}

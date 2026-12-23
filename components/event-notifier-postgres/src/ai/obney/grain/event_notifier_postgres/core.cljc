@@ -6,38 +6,61 @@
   (:require [com.brunobonacci.mulog :as u]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.pubsub.interface :as pubsub]
-            #?@(:jolt [[ai.obney.grain.event-notifier-postgres.libpq :as libpq]]))
-  #?(:clj (:import [java.sql DriverManager]
-                   [org.postgresql PGConnection])))
+            #?@(:jolt [[ai.obney.grain.event-notifier-postgres.libpq :as libpq]]
+                :clj [[ai.obney.grain.event-store-v3.interface.write-retry :as retry]
+                      [hikari-cp.core :as hikari]]))
+  #?(:clj (:import [com.zaxxer.hikari.util PropertyElf]
+                   [org.postgresql PGConnection]
+                   [org.postgresql.ds PGSimpleDataSource])))
 
-#?(:clj
-   (defn- make-pg-url
-     [{:keys [server-name port-number database-name]}]
-     (format "jdbc:postgresql://%s:%s/%s" server-name port-number database-name)))
+(defn- close-quietly [conn]
+  (try (when (and conn (not (.isClosed conn))) (.close conn))
+       (catch Throwable _ nil)))
+
+(defn- listening
+  "conn, after (listen! conn). Closes it if that throws."
+  [conn listen!]
+  (try (listen! conn)
+       conn
+       (catch Throwable t
+         (close-quietly conn)
+         (throw t))))
+
+#?(:jolt
+   (defn- connect [config] (libpq/connect config))
+   :clj
+   (defn- connect
+     "A connection of its own to the database config names. hikari-cp turns the
+     options into pgjdbc's properties, as it does for the event store's pool, so
+     both connect in the same way and refuse the same options. The connection is
+     not pooled: pool options are accepted and have no effect."
+     ^java.sql.Connection [{:keys [username password] :as config}]
+     (let [options (-> (retry/datasource-options config)
+                       (dissoc :type :auth)
+                       (assoc :adapter "postgresql"))
+           ;; Names the connection in pg_stat_activity.
+           options (merge {:application-name "grain-event-notifier"} options)
+           datasource (PGSimpleDataSource.)]
+       (PropertyElf/setTargetFromProperties
+        datasource (.getDataSourceProperties (hikari/datasource-config options)))
+       (.getConnection datasource username password))))
 
 #?(:jolt
    (defn- open-listen-connection
      "Opens a dedicated connection and issues LISTEN grain_events."
      [config]
-     (libpq/listen! (libpq/connect config) "grain_events"))
+     (listening (connect config) #(libpq/listen! % "grain_events")))
    :clj
    (defn- open-listen-connection
      "Opens a raw JDBC connection and issues LISTEN grain_events."
-     [{:keys [server-name port-number database-name username password] :as config}]
-     (let [url (make-pg-url config)
-           props (doto (java.util.Properties.)
-                   (.setProperty "user" username)
-                   (.setProperty "password" password)
-                   ;; Names the connection in pg_stat_activity.
-                   (.setProperty "ApplicationName" "grain-event-notifier"))
-           conn (DriverManager/getConnection url props)]
-       ;; Disable auto-commit for LISTEN
-       (.setAutoCommit conn false)
-       (let [stmt (.createStatement conn)]
-         (.execute stmt "LISTEN grain_events")
-         (.close stmt))
-       (.commit conn)
-       conn)))
+     [config]
+     (listening (connect config)
+                (fn [^java.sql.Connection conn]
+                  ;; Disable auto-commit for LISTEN
+                  (.setAutoCommit conn false)
+                  (with-open [stmt (.createStatement conn)]
+                    (.execute stmt "LISTEN grain_events"))
+                  (.commit conn)))))
 
 (defn- notification-poller
   "A function returning the payloads of the notifications conn has received,
@@ -55,10 +78,6 @@
 
 (def ^:private first-reconnect-delay-ms 100)
 (def ^:private max-reconnect-delay-ms 5000)
-
-(defn- close-quietly [conn]
-  (try (when (and conn (not (.isClosed conn))) (.close conn))
-       (catch Throwable _ nil)))
 
 (defn- pause
   "Sleep for ms, waking early once running is false."
@@ -99,28 +118,34 @@
         thread (Thread.
                 (fn []
                   (u/log ::listener-started)
-                  (loop [poll! (notification-poller @connection)]
-                    (when @running
-                      (if-let [failure (try
-                                         (doseq [payload (poll!)]
-                                           (try
-                                             (on-notification payload)
-                                             (catch Throwable t
-                                               (u/log ::notification-handler-error :exception t))))
-                                         nil
-                                         (catch Throwable t t))]
-                        (when @running
-                          (u/log ::listener-connection-lost :exception failure)
-                          (close-quietly @connection)
-                          (when-let [conn (reconnect! connection-config running)]
-                            (reset! connection conn)
-                            (u/log ::listener-reconnected)
-                            (when on-reconnect
-                              (try (on-reconnect)
-                                   (catch Throwable t
-                                     (u/log ::reconnect-handler-error :exception t))))
-                            (recur (notification-poller conn))))
-                        (recur poll!))))))]
+                  (try
+                    (loop [poll! (notification-poller @connection)]
+                      (when @running
+                        (if-let [failure (try
+                                           (doseq [payload (poll!)]
+                                             (try
+                                               (on-notification payload)
+                                               (catch Throwable t
+                                                 (u/log ::notification-handler-error :exception t))))
+                                           nil
+                                           (catch Throwable t t))]
+                          (when @running
+                            (u/log ::listener-connection-lost :exception failure)
+                            (close-quietly @connection)
+                            (when-let [conn (reconnect! connection-config running)]
+                              (reset! connection conn)
+                              ;; Stopped while connecting: the finally closes it.
+                              (when @running
+                                (u/log ::listener-reconnected)
+                                (when on-reconnect
+                                  (try (on-reconnect)
+                                       (catch Throwable t
+                                         (u/log ::reconnect-handler-error :exception t))))
+                                (recur (notification-poller conn)))))
+                          (recur poll!))))
+                    ;; stop-listener waits only so long for this thread, so the
+                    ;; connection it opened last is this thread's to close.
+                    (finally (close-quietly @connection)))))]
     (.setDaemon thread true)
     (.setName thread "grain-event-notifier")
     (.start thread)

@@ -15,7 +15,7 @@
   hour field also names the following hour, which is when cron-utils' stepping
   lands back in the repeated hour. The sequence is strictly increasing."
   (:require [clojure.string :as str])
-  (:import [java.time Instant LocalDateTime ZonedDateTime ZoneId ZoneOffset]))
+  (:import [java.time Instant LocalDate ZonedDateTime ZoneId]))
 
 (def ^:private month-names
   {"JAN" 1 "FEB" 2 "MAR" 3 "APR" 4 "MAY" 5 "JUN" 6
@@ -78,9 +78,9 @@
        :dow-restricted? (not (str/starts-with? dow "*"))})))
 
 (defn- day-matches? [{:keys [days-of-month days-of-week dom-restricted? dow-restricted?]}
-                     ^LocalDateTime t]
-  (let [dom? (contains? days-of-month (.getDayOfMonth t))
-        dow? (contains? days-of-week (.getValue (.getDayOfWeek t)))]
+                     ^LocalDate date]
+  (let [dom? (contains? days-of-month (.getDayOfMonth date))
+        dow? (contains? days-of-week (.getValue (.getDayOfWeek date)))]
     (if (and dom-restricted? dow-restricted?)
       (or dom? dow?)
       (and dom? dow?))))
@@ -90,77 +90,85 @@
   ;; not a leap year (2096 to 2104).
   10)
 
-(defn- next-local
-  "The first local minute strictly after t that the schedule names, or nil
-  when none falls within the search limit (e.g. 30 February)."
-  [{:keys [minutes hours months] :as cron} ^LocalDateTime t]
-  (let [limit (.plusYears t search-limit-years)]
-    (loop [t (-> t (.withSecond 0) (.withNano 0) (.plusMinutes 1))]
-      (cond
-        (.isAfter t limit) nil
-        (not (contains? months (.getMonthValue t)))
-        (recur (-> t (.withDayOfMonth 1) (.withHour 0) (.withMinute 0) (.plusMonths 1)))
-        (not (day-matches? cron t))
-        (recur (-> t (.withHour 0) (.withMinute 0) (.plusDays 1)))
-        (not (contains? hours (.getHour t)))
-        (recur (-> t (.withMinute 0) (.plusHours 1)))
-        (not (contains? minutes (.getMinute t)))
-        (recur (.plusMinutes t 1))
-        :else t))))
-
-(defn- strictly-after
-  "The instants of xs strictly after previous, keeping the sequence strictly
-  increasing."
-  [^Instant previous xs]
+(defn- matching-days
+  "The dates from date on that the schedule names, ascending. Ends when none
+  falls within the search limit of the last (e.g. 30 February)."
+  [{:keys [months] :as cron} ^LocalDate date]
   (lazy-seq
-   (when-let [[^Instant x & more] (seq xs)]
-     (if (.isAfter x previous)
-       (cons x (strictly-after x more))
-       (strictly-after previous more)))))
+   (let [limit (.plusYears date search-limit-years)]
+     (loop [^LocalDate d date]
+       (cond
+         (.isAfter d limit) nil
+         (not (contains? months (.getMonthValue d))) (recur (.plusMonths (.withDayOfMonth d 1) 1))
+         (day-matches? cron d) (cons d (matching-days cron (.plusDays d 1)))
+         :else (recur (.plusDays d 1)))))))
 
 (defn- offset-seconds ^long [^ZoneId zone ^long epoch-second]
   (.getTotalSeconds (.getOffset (.getRules zone) (Instant/ofEpochSecond epoch-second))))
 
-(defn- instants-of
-  "The instants at which local fires in zone, ascending: none in a gap, and in
-  an overlap the earlier instant, plus the later one when the schedule
-  repeats the hour (see the namespace doc). Offsets come from either side of
-  local, as zone transitions are at least a day apart."
-  [{:keys [minutes hours]} ^ZoneId zone ^LocalDateTime local]
-  (let [wall (.toEpochSecond local ZoneOffset/UTC)
-        [earlier later] (->> [(offset-seconds zone (- wall 86400)) (offset-seconds zone (+ wall 86400))]
+(defn- wall-fires
+  "The epoch seconds at which the local time wall (its epoch second, read as
+  UTC) fires in zone, ascending: none in a gap, and in an overlap the earlier
+  instant, plus the later one when the schedule repeats the hour (see the
+  namespace doc). Offsets come from either side of it, as zone transitions are
+  at least a day apart."
+  [{:keys [minutes hours]} zone ^long wall]
+  (let [[earlier later] (->> [(offset-seconds zone (- wall 86400)) (offset-seconds zone (+ wall 86400))]
                              distinct
                              (keep (fn [offset]
                                      (let [epoch (- wall offset)]
                                        (when (= offset (offset-seconds zone epoch)) epoch))))
                              sort)
+        hour (quot (mod wall 86400) 3600)
         repeats? (or (> (count minutes) 1)
-                     (contains? hours (mod (inc (.getHour local)) 24)))]
-    (map #(Instant/ofEpochSecond %)
-         (cond (nil? earlier) []
-               (and later repeats?) [earlier later]
-               :else [earlier]))))
+                     (contains? hours (mod (inc hour) 24)))]
+    (cond (nil? earlier) []
+          (and later repeats?) [earlier later]
+          :else [earlier])))
 
-(defn- local-matches
-  "The local minutes after local that cron names, ascending."
-  [cron ^LocalDateTime local]
+(defn- day-fires
+  "The epoch seconds at which cron fires on the local date, ascending. seconds
+  are its times of day, as seconds from midnight, ascending."
+  [cron zone seconds ^LocalDate date]
+  (let [midnight (* 86400 (.toEpochDay date))
+        before (offset-seconds zone (- midnight 86400))
+        after (offset-seconds zone (+ midnight 172800))]
+    (if (= before after)
+      ;; No transition near this day: one offset serves all of it.
+      (map #(- (+ midnight %) before) seconds)
+      (sort (mapcat #(wall-fires cron zone (+ midnight %)) seconds)))))
+
+(defn- strictly-after
+  "The elements of xs strictly after previous, keeping the sequence strictly
+  increasing."
+  [^long previous xs]
   (lazy-seq
-   (when-let [next (next-local cron local)]
-     (cons next (local-matches cron next)))))
+   (when-let [[x & more] (seq (drop-while #(<= % previous) xs))]
+     (cons x (strictly-after x more)))))
+
+(defn- concat-days
+  "The fires of each day in turn, computing a day only once it is reached."
+  [fires days]
+  (lazy-seq
+   (when-let [[day & more] (seq days)]
+     (concat (fires day) (concat-days fires more)))))
 
 (defn fire-times
   "A lazy sequence of the Instants after from (a ZonedDateTime) at which expr
   fires in from's zone."
   [expr ^ZonedDateTime from]
-  (let [cron (parse expr)
+  (let [{:keys [minutes hours] :as cron} (parse expr)
         zone (.getZone from)
-        after (.toInstant from)]
-    ;; Scan from a day earlier, so a local hour an overlap repeats is seen in
-    ;; both passes, and order each local day's instants.
-    (->> (local-matches cron (.minusDays (.toLocalDateTime from) 1))
-         (partition-by #(.toLocalDate ^LocalDateTime %))
-         (mapcat (fn [day] (sort (mapcat #(instants-of cron zone %) day))))
-         (strictly-after after))))
+        seconds (vec (for [h (sort hours) m (sort minutes)] (+ (* 3600 h) (* 60 m))))
+        ;; An instant fires after from when it is later than from's second:
+        ;; fires fall on whole minutes.
+        after (.getEpochSecond (.toInstant from))]
+    ;; Start a day early, so a local hour an overlap repeats is seen in both
+    ;; passes.
+    (->> (matching-days cron (.minusDays (.toLocalDate from) 1))
+         (concat-days #(day-fires cron zone seconds %))
+         (strictly-after after)
+         (map #(Instant/ofEpochSecond %)))))
 
 (defn cron-seq
   "A lazy sequence of the Instants after now at which expr fires in zone-id."

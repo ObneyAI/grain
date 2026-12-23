@@ -245,3 +245,61 @@
               (Thread/sleep 300)
               (is (= 4 (count @attempts)) "It stops reopening once connected")
               (finally (notifier/stop-listener listener)))))))))
+
+;; =====================================
+;; The listening connection's options and release
+;; =====================================
+
+(defn- listener-connections []
+  (count (jdbc/execute! (pg-pool) ["SELECT 1 FROM pg_stat_activity
+                                    WHERE application_name = 'grain-event-notifier'"])))
+
+(defn- start-listener-with [options]
+  (notifier/start-listener {:connection-config (merge (:conn (pg-config)) options)
+                            :on-notification (fn [_] nil)}))
+
+(deftest listener-honours-transport-security-options
+  (testing "The test server has no TLS, so a listener that requires it must not connect"
+    (doseq [options [{:ssl-mode "require"} {:ssl-mode "verify-full"} {:ssl true}]]
+      (is (thrown-with-msg? Exception #"(?i)ssl"
+                            (notifier/stop-listener (start-listener-with options)))
+          (pr-str options)))))
+
+(deftest listener-takes-the-stores-options
+  (testing "Pool and retry options, which the store accepts, are not connection options"
+    (let [listener (start-listener-with {:maximum-pool-size 4 :minimum-idle 1 :connection-timeout 1000
+                                         :write-max-retries 2 :application-name "grain-custom-name"})]
+      (try
+        (is (= 1 (count (jdbc/execute! (pg-pool) ["SELECT 1 FROM pg_stat_activity
+                                                   WHERE application_name = 'grain-custom-name'"]))))
+        (finally (notifier/stop-listener listener)))))
+  (testing "An option the driver does not know fails the start"
+    (is (thrown? Exception (notifier/stop-listener (start-listener-with {:no-such-option "x"}))))))
+
+(deftest stopping-during-a-reconnect-releases-the-new-connection
+  (let [open @#'notifier/open-listen-connection
+        attempts (atom 0)
+        opening (promise)
+        release (promise)
+        reopened (promise)]
+    (with-redefs-fn {#'notifier/open-listen-connection
+                     (fn [config]
+                       (if (= 1 (swap! attempts inc))
+                         (open config)
+                         (do (deliver opening true)
+                             (deref release 20000 nil)
+                             (let [conn (open config)]
+                               (deliver reopened conn)
+                               conn))))}
+      (fn []
+        (let [listener (start-listener-with {})]
+          (drop-listener-connections!)
+          (is (true? (deref opening 5000 false)) "The listener is reconnecting")
+          ;; Returns while the attempt is still blocked.
+          (notifier/stop-listener listener)
+          (deliver release true)
+          (let [conn (deref reopened 5000 nil)]
+            (is (some? conn))
+            (is (eventually? #(.isClosed ^java.sql.Connection conn))
+                "The connection that opened after the stop is closed"))
+          (is (eventually? #(zero? (listener-connections)))))))))
