@@ -257,6 +257,36 @@
           (delete-dir-recursively dir))))))
 
 ;; =====================================
+;; Stop waits for a running cycle
+;; =====================================
+
+(deftest stop-waits-for-a-running-cycle
+  (doseq [[work v] {"heartbeat" #'cp/emit-heartbeat!
+                    "coordinator cycle" #'cp/project-active-nodes}]
+    (testing work
+      (let [store (es/start {:conn {:type :in-memory}})
+            original @v
+            started (promise)
+            running (atom 0)]
+        (try
+          (with-redefs-fn
+            {v (fn [& args]
+                 (when (.startsWith (.getName (Thread/currentThread)) "chime")
+                   (swap! running inc)
+                   (deliver started true)
+                   ;; Busy, not sleeping: closing a schedule interrupts it.
+                   (let [end (+ (System/nanoTime) 500000000)]
+                     (while (< (System/nanoTime) end)))
+                   (swap! running dec))
+                 (if (= v #'cp/project-active-nodes) [] (apply original args)))}
+            (fn []
+              (let [instance (cp/start {:event-store store :heartbeat-interval-ms 100})]
+                (is (true? (deref started 5000 :timeout)))
+                (cp/stop instance)
+                (is (zero? @running) "stop returned while the cycle was running"))))
+          (finally (es/stop store)))))))
+
+;; =====================================
 ;; DR2: Heartbeat stops before drain
 ;; =====================================
 
