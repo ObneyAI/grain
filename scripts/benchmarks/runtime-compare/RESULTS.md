@@ -1,5 +1,11 @@
 # JVM versus Jolt: results, 9 December 2026
 
+> **Correction, 23 December 2026:** the web server figures in every section
+> before 23 December are wrong. ApacheBench counted each of the JVM's
+> keep-alive requests twice and was itself the bottleneck, and Jolt logged
+> every request while the JVM logged none. Use the
+> [23 December results](#1m-events-with-schemas-compiled-once-23-december-2026).
+
 These results were produced by `bb run.bb --events 1000000`. The raw results
 are in [`results-2026-12-09.edn`](results-2026-12-09.edn). The tables below
 are what `bb report.bb results-2026-12-09.edn` prints.
@@ -507,3 +513,161 @@ On 9 December the same suite ran on Jolt 0.8.34, at 1M commands with no warm-up.
 | webserver | text-c32-new-connections | 2.5× | 2.5× | 0.98× |
 
 The gains are largest where events are decoded: Fressian, SQLite reads, ordinary read models, the tailer and the todo processor are 3–8× faster. Cron's `*/5 * * * *` schedule is 19× faster, from Jolt's time-zone fix. Event building, query dispatch, LMDB, pubsub and the web server moved by 20% or less.
+
+## 1M events with schemas compiled once, 23 December 2026
+
+Every benchmark that involves events uses 1M of them, on SQLite or PostgreSQL. Each benchmark runs in its own fresh process on each runtime. The harness is in `scripts/benchmarks/runtime-compare/` (`bb run.bb`, then `bb report.bb`); the method is in `README.md` there, and the raw results are in `results-2026-12-23-1m.edn`.
+
+### Setup
+
+| | |
+| --- | --- |
+| Machine | Apple M2 Max, 12 cores, 32 GB, macOS 15.7, on mains power |
+| JVM | OpenJDK 21.0.7, `-Xmx8g`, Clojure CLI 1.12.1 |
+| Jolt | v0.8.35 |
+| Grain | `ad6f0b6`: schemas compiled once, routes expanded once, day-based cron on Jolt |
+| SQLite | the system's libsqlite3 on Jolt; sqlite-jdbc on the JVM |
+| PostgreSQL | 16 (alpine) in Docker Desktop on the same machine |
+
+- **Command processor:** 10,000 commands, timed after 1,000 untimed warm-up commands. Each command does the same work however many came before it.
+- **Postgres event store and web server:** the median of three runs.
+- **Web server:** an HTTP/1.1 client on the JVM checks the status and body of every response; none failed. Request logging is off on both runtimes.
+
+### Summary
+
+- **Within 2× of the JVM, or faster:**
+  - building and validating events (1.9×);
+  - SQLite appends (1.8–2.0×) and reads (1.2–1.7×);
+  - the command processor (1.5× on SQLite, 1.7× on Postgres) and Postgres appends (1.3–1.5×);
+  - Fressian (1.4–1.7×), pubsub (1.8×) and LMDB writes (1.1–1.7×);
+  - ordinary read-model builds and catch-up, the event tailer and the todo processor (1.1–1.2×);
+  - cron, where Jolt is 1.3–8× faster than cron-utils on the JVM.
+- **2–4× slower:**
+  - the web server at 32 clients (2.1–3.2× with keep-alive, 1.4× with a new connection per request) and with one client (2.9×);
+  - bulk Postgres reads (3.8–4.0×) and reads after a position (3.5×);
+  - keyed read-model builds (2.6×), warm `project` (2.2×) and `page` (3.5×);
+  - LMDB random reads and scans (2.3–3.6×), and SQLite `head` (2.8×).
+- **The largest gaps:**
+  - query dispatch (7.2×; 6.1× for a query that reads a read model);
+  - keyed catch-up (5.2×) and warm `value` reads (4.7×).
+- **Startup and memory favour Jolt.** A process that loads every benchmarked component starts in 1.3 s on Jolt and 4.9 s on the JVM. Jolt's peak memory is lower in every benchmark process: for example 549 MB against 1.6 GB for the read-model run.
+- **Postgres reads by tag are not a reliable comparison.** The JVM's rate ranged from 129 to 289 per second in this run, and was 670 on 20 December.
+
+### Results
+
+| Component | Benchmark | n | JVM | Jolt | Unit | JVM faster by | JVM p50 / p99 | Jolt p50 / p99 |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| command-processor-postgres | process-command | 10,000 | 536.7 | 319.5 | /s | 1.7× | 1,597 / 4,613 µs | 2,784 / 7,141 µs |
+| command-processor-sqlite | process-command | 10,000 | 3,683 | 2,445 | /s | 1.5× | 170.1 / 2,469 µs | 324.0 / 3,217 µs |
+| event-model | build-event | 1,000,000 | 1,187,205 | 613,144 | /s | 1.9× |  |  |
+| event-store-postgres | append-batched | 1,000,000 | 25,133 | 18,656 | /s | 1.3× |  |  |
+| event-store-postgres | append-single | 10,000 | 523.6 | 341.3 | /s | 1.5× | 1,606 / 4,827 µs | 2,503 / 6,420 µs |
+| event-store-postgres | head | 10,000 | 3,921 | 3,129 | /s | 1.3× | 224.3 / 1,274 µs | 297.0 / 1,208 µs |
+| event-store-postgres | read-after-position | 200.0 | 727.4 | 205.7 | /s | 3.5× | 1,300 / 2,850 µs | 4,756 / 7,280 µs |
+| event-store-postgres | read-all | 1,021,000 | 129,993 | 32,709 | /s | 4.0× |  |  |
+| event-store-postgres | read-by-tag | 2,000 | 279.4 | 297.4 | /s | 0.9× | 3,487 / 5,180 µs | 3,143 / 6,076 µs |
+| event-store-postgres | read-by-type | 101,000 | 122,531 | 31,855 | /s | 3.8× |  |  |
+| event-store-sqlite | append-batched | 1,000,000 | 48,982 | 24,324 | /s | 2.0× |  |  |
+| event-store-sqlite | append-single | 10,000 | 4,547 | 2,464 | /s | 1.8× | 167.4 / 1,963 µs | 315.0 / 4,317 µs |
+| event-store-sqlite | head | 10,000 | 116,875 | 42,154 | /s | 2.8× | 8.25 / 15.5 µs | 23.0 / 32.0 µs |
+| event-store-sqlite | read-after-position | 200.0 | 1,954 | 1,460 | /s | 1.3× | 498.0 / 807.4 µs | 667.0 / 889.0 µs |
+| event-store-sqlite | read-all | 1,021,000 | 168,513 | 138,046 | /s | 1.2× |  |  |
+| event-store-sqlite | read-by-tag | 2,000 | 6,910 | 4,027 | /s | 1.7× | 140.6 / 227.2 µs | 238.0 / 484.0 µs |
+| event-store-sqlite | read-by-type | 101,000 | 143,943 | 119,106 | /s | 1.2× |  |  |
+| event-tailer | tail-to-pubsub | 1,000,000 | 106,751 | 89,227 | /s | 1.2× |  |  |
+| fressian | decode-bulk | 1,000,000 | 245,530 | 146,046 | /s | 1.7× |  |  |
+| fressian | decode-event |  | 3,879 | 6,722 | ns/op | 1.7× |  |  |
+| fressian | encode-bulk | 1,000,000 | 174,588 | 108,898 | /s | 1.6× |  |  |
+| fressian | encode-event |  | 5,459 | 7,819 | ns/op | 1.4× |  |  |
+| kv-lmdb | get-random | 200,000 | 553,963 | 244,902 | /s | 2.3× | 1.46 / 5.79 µs | 4.00 / 8.00 µs |
+| kv-lmdb | put-batched | 1,000,000 | 1,835,831 | 1,082,105 | /s | 1.7× |  |  |
+| kv-lmdb | put-single | 10,000 | 12,982 | 12,279 | /s | 1.1× | 74.2 / 135.4 µs | 77.0 / 138.0 µs |
+| kv-lmdb | scan-all | 1,010,000 | 8,596,790 | 2,420,223 | /s | 3.6× |  |  |
+| periodic-task | next-100-every-5-minutes |  | 1,037,869 | 132,559 | ns/op | 0.1× |  |  |
+| periodic-task | next-100-first-monday-ish |  | 1,879,191 | 1,498,353 | ns/op | 0.8× |  |  |
+| periodic-task | next-100-weekday-mornings |  | 2,697,652 | 1,121,501 | ns/op | 0.4× |  |  |
+| pubsub | publish-deliver | 1,000,000 | 223,815 | 124,792 | /s | 1.8× |  |  |
+| query-processor | process-query-constant | 100,000 | 464,614 | 64,210 | /s | 7.2× | 1.79 / 7.96 µs | 14.0 / 23.0 µs |
+| query-processor | process-query-read-model | 100,000 | 31,816 | 5,183 | /s | 6.1× | 30.5 / 39.8 µs | 184.0 / 257.0 µs |
+| read-model | catch-up-keyed | 10,000 | 16,571 | 3,190 | /s | 5.2× |  |  |
+| read-model | catch-up-ordinary | 10,000 | 148,116 | 125,453 | /s | 1.2× |  |  |
+| read-model | cold-build-keyed | 1,001,000 | 37,848 | 14,548 | /s | 2.6× |  |  |
+| read-model | cold-build-ordinary | 1,001,000 | 139,805 | 124,223 | /s | 1.1× |  |  |
+| read-model | page-warm | 2,000 | 6,900 | 1,964 | /s | 3.5× | 128.8 / 307.0 µs | 498.0 / 669.0 µs |
+| read-model | project-warm | 10,000 | 10,615 | 4,870 | /s | 2.2× | 89.0 / 160.8 µs | 194.0 / 309.0 µs |
+| read-model | restart-first-page |  | 0.73 | 0.81 | ms | 1.1× |  |  |
+| read-model | restart-first-project |  | 0.97 | 0.44 | ms | 0.5× |  |  |
+| read-model | value-warm | 100,000 | 29,421 | 6,206 | /s | 4.7× | 31.5 / 69.2 µs | 156.0 / 210.0 µs |
+| todo-processor | process-all | 1,000,000 | 110,330 | 95,766 | /s | 1.2× |  |  |
+| webserver | edn-c32-keepalive | 100,000 | 53,881 | 25,138 | /s | 2.1× | 0.36 / 3.64 ms | 0.88 / 6.38 ms |
+| webserver | text-c1-keepalive | 20,000 | 14,991 | 5,180 | /s | 2.9× | 0.07 / 0.09 ms | 0.19 / 0.26 ms |
+| webserver | text-c32-keepalive | 200,000 | 79,827 | 24,585 | /s | 3.2× | 0.30 / 1.80 ms | 0.99 / 4.47 ms |
+| webserver | text-c32-keepalive-100-routes | 200,000 | 77,835 | 24,652 | /s | 3.2× | 0.30 / 1.94 ms | 1.03 / 3.90 ms |
+| webserver | text-c32-new-connections | 20,000 | 25,043 | 17,898 | /s | 1.4× | 1.27 / 2.12 ms | 1.45 / 4.28 ms |
+
+#### Benchmark processes
+
+| Benchmark process | JVM wall s | Jolt wall s | JVM peak RSS MB | Jolt peak RSS MB |
+| --- | ---: | ---: | ---: | ---: |
+| codec | 30.9 | 37.4 | 853.5 | 330.2 |
+| command-processor (postgres) | 24.6 | 35.4 | 557.6 | 304.8 |
+| command-processor (sqlite) | 7.08 | 5.60 | 556.7 | 330.1 |
+| cron | 24.9 | 24.4 | 861.8 | 196.8 |
+| event-store (postgres) | 107.5 | 164.7 | 610.2 | 475.0 |
+| event-store (sqlite) | 40.6 | 64.6 | 716.6 | 506.7 |
+| kv-lmdb | 3.02 | 3.77 | 637.1 | 305.1 |
+| probe | 4.91 | 1.29 | 609.0 | 327.5 |
+| pubsub | 8.49 | 11.1 | 1,849 | 1,262 |
+| read-model | 56.0 | 129.1 | 1,643 | 548.5 |
+| seed | 28.3 | – | 621.4 | – |
+| tailer | 21.5 | 19.9 | 666.5 | 344.3 |
+| todo-processor | 13.6 | 11.6 | 657.4 | 362.3 |
+
+### Since 20 December
+
+Both runs used Jolt 0.8.35 and the same libraries, so the differences come from Grain. Compiling each registered schema once speeds up both runtimes, and Jolt far more, because compiling a malli schema is slow there. Differences of up to about 1.3× in either direction are within the variation between runs. The web server is left out: its earlier figures were wrong.
+
+| Component | Benchmark | JVM faster by, 20 Dec | JVM faster by, now | JVM speed-up | Jolt speed-up |
+| --- | --- | ---: | ---: | ---: | ---: |
+| command-processor-postgres | process-command | 2.7× | 1.7× | 1.0× | 1.5× |
+| command-processor-sqlite | process-command | 4.2× | 1.5× | 0.8× | 2.3× |
+| event-model | build-event | 15.4× | 1.9× | 5.0× | 40.2× |
+| event-store-postgres | append-batched | 3.1× | 1.3× | 1.4× | 3.3× |
+| event-store-postgres | append-single | 2.2× | 1.5× | 1.0× | 1.4× |
+| event-store-postgres | head | 1.5× | 1.3× | 0.9× | 1.1× |
+| event-store-postgres | read-after-position | 3.8× | 3.5× | 1.2× | 1.2× |
+| event-store-postgres | read-all | 4.0× | 4.0× | 1.0× | 1.1× |
+| event-store-postgres | read-by-tag | 3.1× | 0.9× | 0.4× | 1.4× |
+| event-store-postgres | read-by-type | 3.0× | 3.8× | 1.3× | 1.0× |
+| event-store-sqlite | append-batched | 5.9× | 2.0× | 1.3× | 4.0× |
+| event-store-sqlite | append-single | 3.4× | 1.8× | 1.1× | 2.1× |
+| event-store-sqlite | head | 2.7× | 2.8× | 1.0× | 1.0× |
+| event-store-sqlite | read-after-position | 1.8× | 1.3× | 1.0× | 1.4× |
+| event-store-sqlite | read-all | 1.3× | 1.2× | 1.0× | 1.1× |
+| event-store-sqlite | read-by-tag | 3.5× | 1.7× | 1.1× | 2.2× |
+| event-store-sqlite | read-by-type | 1.2× | 1.2× | 1.0× | 1.0× |
+| event-tailer | tail-to-pubsub | 1.4× | 1.2× | 0.9× | 1.0× |
+| fressian | decode-bulk | 1.7× | 1.7× | 1.0× | 1.0× |
+| fressian | decode-event | 1.7× | 1.7× | 1.0× | 1.0× |
+| fressian | encode-bulk | 1.6× | 1.6× | 1.0× | 1.0× |
+| fressian | encode-event | 1.5× | 1.4× | 1.0× | 1.0× |
+| kv-lmdb | get-random | 2.2× | 2.3× | 1.0× | 0.9× |
+| kv-lmdb | put-batched | 1.5× | 1.7× | 1.3× | 1.1× |
+| kv-lmdb | put-single | 1.0× | 1.1× | 1.0× | 1.0× |
+| kv-lmdb | scan-all | 3.7× | 3.6× | 1.0× | 1.0× |
+| periodic-task | next-100-every-5-minutes | 37.4× | 0.1× | 1.0× | 297.6× |
+| periodic-task | next-100-first-monday-ish | 20.8× | 0.8× | 1.0× | 25.8× |
+| periodic-task | next-100-weekday-mornings | 13.9× | 0.4× | 1.0× | 33.7× |
+| pubsub | publish-deliver | 1.8× | 1.8× | 1.0× | 1.0× |
+| query-processor | process-query-constant | 17.2× | 7.2× | 1.9× | 4.6× |
+| query-processor | process-query-read-model | 7.2× | 6.1× | 1.2× | 1.4× |
+| read-model | catch-up-keyed | 5.3× | 5.2× | 0.9× | 1.0× |
+| read-model | catch-up-ordinary | 1.2× | 1.2× | 1.0× | 1.0× |
+| read-model | cold-build-keyed | 2.7× | 2.6× | 1.0× | 1.0× |
+| read-model | cold-build-ordinary | 1.2× | 1.1× | 1.0× | 1.0× |
+| read-model | page-warm | 3.8× | 3.5× | 0.9× | 1.0× |
+| read-model | project-warm | 4.4× | 2.2× | 1.2× | 2.4× |
+| read-model | restart-first-page | 1.2× | 1.1× | 1.0× | 1.1× |
+| read-model | restart-first-project | 1.0× | 0.5× | 1.1× | 2.3× |
+| read-model | value-warm | 4.9× | 4.7× | 0.9× | 1.0× |
+| todo-processor | process-all | 1.5× | 1.2× | 0.9× | 1.1× |

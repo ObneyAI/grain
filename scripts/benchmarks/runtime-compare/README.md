@@ -16,7 +16,6 @@ bb report.bb results.edn
 
 - Docker, for a PostgreSQL 16 container on `127.0.0.1:5436`. The script starts
   `grain-bench-pg` if it isn't already running.
-- ApacheBench (`ab`).
 - The Clojure CLI.
 - Jolt, with libpq, liblmdb and libsqlite3.
 
@@ -58,7 +57,7 @@ runtimes see the same data.
 | `kv-lmdb` | kv-store-lmdb | 1M 100-byte values written in batches of 1,000, 10,000 single writes, 200,000 random reads, and a full scan. |
 | `pubsub` | pubsub | 1M events through one topic to one subscriber, with at most 512 in flight. pubsub's input buffer slides, so a publisher further ahead would lose messages. |
 | `cron` | periodic-task | Parsing a cron expression and computing its next 100 fire times. This uses cron-utils on the JVM and `cron.jolt` on Jolt. |
-| `webserver` | webserver | ApacheBench against a plain-text route and an EDN route, at concurrency 1 and 32, with and without keep-alive. This is Jetty on the JVM and ring-chez-adapter on Jolt. |
+| `webserver` | webserver | Requests to a plain-text route and an EDN route, at concurrency 1 and 32, with and without keep-alive, and with 100 further routes. The load comes from `bench.load`, an HTTP/1.1 client on the JVM that checks the status and body of every response and records failures. Request logging is off on both runtimes. This is Jetty on the JVM and ring-chez-adapter on Jolt. |
 | `probe` | all of the above | Time to start a process that loads every benchmarked component, and its peak memory. |
 
 The tailer, todo-processor and read-model benchmarks each start from a fresh
