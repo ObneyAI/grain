@@ -102,6 +102,43 @@ jobs:
       - name: Run live-test
         run: clojure -M:dev scripts/live-test.clj
 
+  jolt-component-tests:
+    name: Component tests on Jolt
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: grain_test_v3
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PG_EVENT_STORE_TESTS: 'true'
+      PG_HOST: localhost
+      PG_PORT: '5432'
+      PG_USER: postgres
+      PG_PASSWORD: password
+      PG_DATABASE: grain_test_v3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpq5 liblmdb0 libsqlite3-0
+      - name: Install Jolt
+        run: sudo sh scripts/install-jolt.sh
+      - name: Run component tests on Jolt
+        working-directory: scripts/jolt-tests
+        run: jolt -M:jolt
+
   live-scenario-jolt:
     name: Live scenario on Jolt (live-test.clj)
     runs-on: ubuntu-latest

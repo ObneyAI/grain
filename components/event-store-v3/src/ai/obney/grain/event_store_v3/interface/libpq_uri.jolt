@@ -1,0 +1,86 @@
+(ns ai.obney.grain.event-store-v3.interface.libpq-uri
+  "The libpq connection URI for a Postgres connection config on Jolt, shared by
+  the Postgres event store and notifier.
+
+  On the JVM, HikariCP hands every option it does not know to pgjdbc. Here each
+  option is translated to libpq's parameter, or refused: a dropped option could
+  quietly turn off something the caller relies on, TLS verification above all."
+  (:require [ai.obney.grain.event-store-v3.interface.write-retry :as retry]
+            [clojure.string :as str]))
+
+(def ^:private address-options
+  #{:server-name :port-number :database-name :username :password})
+
+(def ^:private pool-options
+  "Options of the pool, not of a connection. The first four are applied by the
+  event store's datasource; the rest tune or name a HikariCP pool and have no
+  counterpart here."
+  #{:maximum-pool-size :connection-timeout :idle-timeout :max-lifetime
+    :minimum-idle :pool-name :validation-timeout :leak-detection-threshold
+    :register-mbeans})
+
+(def ^:private libpq-parameters
+  "pgjdbc property, lower-cased without dashes -> libpq parameter that takes the
+  same values."
+  {"sslmode" "sslmode"
+   "sslrootcert" "sslrootcert"
+   "sslcert" "sslcert"
+   "sslkey" "sslkey"
+   "sslpassword" "sslpassword"
+   "channelbinding" "channel_binding"
+   "applicationname" "application_name"
+   "connecttimeout" "connect_timeout"
+   "options" "options"})
+
+(defn- property [k]
+  (str/lower-case (str/replace (name k) "-" "")))
+
+(defn- pct-encode
+  "s percent-encoded for a URI component: every UTF-8 byte outside the
+  unreserved set."
+  [s]
+  (str/join (map (fn [b]
+                   (let [b (bit-and b 255) c (char b)]
+                     (if (or (<= (int \a) b (int \z)) (<= (int \A) b (int \Z))
+                             (<= (int \0) b (int \9)) (#{\- \. \_ \~} c))
+                       (str c)
+                       (format "%%%02X" b))))
+                 (.getBytes (str s) "UTF-8"))))
+
+(defn- option-parameters
+  "[parameter value] pairs for the options beyond address and pool."
+  [config]
+  (let [options (into {} (remove (fn [[k v]]
+                                   (or (nil? v) (= :type k) (address-options k) (pool-options k))))
+                      (retry/datasource-options config))
+        by-property (into {} (map (fn [[k v]] [(property k) v])) options)
+        unsupported (remove #(let [p (property %)] (or (= "ssl" p) (libpq-parameters p)))
+                            (keys options))]
+    (when (seq unsupported)
+      (throw (IllegalArgumentException.
+              (str "Postgres connection options not supported on Jolt: "
+                   (str/join ", " (sort (map str unsupported)))))))
+    (concat
+     ;; pgjdbc's ssl=true means verify-full unless sslmode names a mode.
+     (when (and (= "true" (str (get by-property "ssl"))) (not (get by-property "sslmode")))
+       [["sslmode" "verify-full"]])
+     (for [[p v] (sort-by key (dissoc by-property "ssl"))]
+       [(libpq-parameters p) v]))))
+
+(defn uri
+  "The postgresql:// URI for config. The credentials go in the query string:
+  clojure.jdbc drops a URI's user information. defaults are libpq parameters
+  used where config sets none. Throws IllegalArgumentException, naming the
+  option, for one libpq cannot honour."
+  ([config] (uri config {}))
+  ([{:keys [server-name port-number database-name username password] :as config} defaults]
+   (let [options (option-parameters config)
+         parameters (concat (when username [["user" username]])
+                            (when password [["password" password]])
+                            (remove (fn [[p _]] (some #(= p (first %)) options)) defaults)
+                            options)]
+     (str "postgresql://" (or server-name "localhost")
+          (when port-number (str ":" port-number))
+          "/" (pct-encode database-name)
+          (when (seq parameters)
+            (str "?" (str/join "&" (map (fn [[p v]] (str p "=" (pct-encode v))) parameters))))))))

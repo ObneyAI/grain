@@ -1,0 +1,11 @@
+(ns ai.obney.grain.read-model-processor-v2.thread-state
+  "Jolt side of thread_state.clj. A go block is a fiber: many share one OS
+  thread and its ThreadLocals, and the thread can switch between them at any
+  point, so a fiber must not use a per-thread scratch object."
+  (:require [jolt.fibers :as fibers]))
+
+(defmacro scratch
+  "The calling thread's instance from thread-local, or on a fiber a fresh one
+  from create."
+  [thread-local create]
+  `(if (fibers/in-fiber?) (~create) (.get ~thread-local)))

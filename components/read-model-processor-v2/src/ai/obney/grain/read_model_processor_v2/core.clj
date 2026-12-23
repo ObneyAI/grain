@@ -5,6 +5,7 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.read-model-processor-v2.process :as process]
             [ai.obney.grain.read-model-processor-v2.strings :as strings]
+            [ai.obney.grain.read-model-processor-v2.thread-state :as thread-state]
             [ai.obney.grain.read-model-processor-v2.core.keyed :as-alias keyed]
             [ai.obney.grain.read-model-processor-v2.telemetry :as telemetry]
             [ai.obney.grain.read-model-processor-v2.core.read-query :as-alias read-query]
@@ -715,10 +716,13 @@
     (when (> (alength buf) key-buffer-retained-max-bytes)
       (set! buf (byte-array key-buffer-initial-bytes)))))
 
+(defn- new-key-buffer []
+  (KeyBuffer. (byte-array key-buffer-initial-bytes) 0))
+
 (def ^:private ^ThreadLocal per-thread-key-buffers
   (ThreadLocal/withInitial
    (reify java.util.function.Supplier
-     (get [_] (KeyBuffer. (byte-array key-buffer-initial-bytes) 0)))))
+     (get [_] (new-key-buffer)))))
 
 (def ^:private ^:const tag-end 0x00)
 (def ^:private ^:const tag-nil 0x01)
@@ -802,7 +806,7 @@
     :else (throw (ex-info "Unsupported keyed-fold key" {:value value}))))
 
 (defn key-encode ^bytes [value]
-  (with-open [^KeyBuffer out (.get per-thread-key-buffers)]
+  (with-open [^KeyBuffer out (thread-state/scratch per-thread-key-buffers new-key-buffer)]
     (key-write-key! out value)
     @out))
 
@@ -837,7 +841,7 @@
     :else (throw (ex-info "Unsupported keyed-fold key" {:value value}))))
 
 (defn- key-encode-legacy ^bytes [value]
-  (with-open [^KeyBuffer out (.get per-thread-key-buffers)]
+  (with-open [^KeyBuffer out (thread-state/scratch per-thread-key-buffers new-key-buffer)]
     (key-write-legacy! out value)
     @out))
 

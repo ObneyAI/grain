@@ -124,6 +124,9 @@ contract Store {
         -- writes. Read callbacks cannot mutate. Transaction operations are
         -- thread-confined and expire when the callback returns. Nested
         -- transactions on the same store/thread fail. Returned bytes are copied.
+        -- Independent callers never see each other's transactions, including
+        -- callers that a runtime multiplexes onto one thread (Jolt's fibers):
+        -- overlapping writes from them wait their turn and all commit.
 
     @invariant OrderedRanges
         -- A reducible range visits the intersection of its byte-prefix and

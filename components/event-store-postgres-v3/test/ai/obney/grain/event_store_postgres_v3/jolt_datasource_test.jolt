@@ -1,0 +1,60 @@
+(ns ai.obney.grain.event-store-postgres-v3.jolt-datasource-test
+  "Connection options on Jolt: each takes effect or is refused by name."
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [jdbc.core :as jc]
+            [ai.obney.grain.event-store-postgres-v3.interface.datasource :as datasource]
+            [ai.obney.grain.event-store-v3.interface.libpq-uri :as libpq-uri]))
+
+(def ^:private base
+  {:server-name "db.example" :port-number "5432" :database-name "grain"
+   :username "me@x" :password "p&w=1"})
+
+(defn- params [options]
+  (let [[_ query] (str/split (libpq-uri/uri (merge base options)) #"\?" 2)]
+    (into {} (map #(str/split % #"=" 2)) (str/split query #"&"))))
+
+(deftest credentials-are-encoded
+  (is (= "postgresql://db.example:5432/grain?user=me%40x&password=p%26w%3D1"
+         (libpq-uri/uri base))))
+
+(deftest tls-options-reach-libpq
+  (is (= {"sslmode" "verify-full" "sslrootcert" "%2Fca.pem" "sslcert" "%2Fc.pem" "sslkey" "%2Fk.pem"}
+         (dissoc (params {:ssl-mode "verify-full" :ssl-root-cert "/ca.pem" :ssl-cert "/c.pem" :ssl-key "/k.pem"})
+                 "user" "password")))
+  (testing "every spelling hikari-cp gives pgjdbc's property"
+    (doseq [k [:ssl-mode :sslMode :sslmode]]
+      (is (= "verify-ca" (get (params {k "verify-ca"}) "sslmode")) (str k))))
+  (testing "pgjdbc's ssl=true verifies the server unless sslmode says otherwise"
+    (is (= "verify-full" (get (params {:ssl true}) "sslmode")))
+    (is (= "require" (get (params {:ssl true :ssl-mode "require"}) "sslmode")))
+    (is (nil? (get (params {:ssl false}) "sslmode")))))
+
+(deftest an-option-without-a-counterpart-is-refused-by-name
+  (doseq [k [:socket-timeout :ssl-factory :read-only :sslmoed]]
+    (is (thrown-with-msg? IllegalArgumentException (re-pattern (str k))
+                          (libpq-uri/uri (assoc base k "x")))
+        (str k))
+    (is (thrown-with-msg? IllegalArgumentException (re-pattern (str k))
+                          (datasource/make-datasource (assoc base k "x")))
+        (str k))))
+
+(deftest pool-and-retry-options-are-accepted
+  (is (= (libpq-uri/uri base)
+         (libpq-uri/uri (assoc base :maximum-pool-size 4 :minimum-idle 1 :pool-name "p"
+                               :connection-timeout 1000 :write-max-retries 2 :ssl-mode nil)))))
+
+(deftest a-server-without-tls-is-refused-when-tls-is-required
+  (when (= "true" (System/getenv "PG_EVENT_STORE_TESTS"))
+    (let [config {:server-name (or (System/getenv "PG_HOST") "localhost")
+                  :port-number (or (System/getenv "PG_PORT") "5432")
+                  :username (or (System/getenv "PG_USER") "postgres")
+                  :password (or (System/getenv "PG_PASSWORD") "password")
+                  :database-name (or (System/getenv "PG_DATABASE") "obneyai")
+                  :connection-timeout 2000}
+          connect (fn [options]
+                    (let [ds (datasource/make-datasource (merge config options))]
+                      (try (with-open [_ (jc/connection ds)] :connected)
+                           (finally (datasource/close-datasource ds)))))]
+      (is (= :connected (connect {})))
+      (is (thrown-with-msg? Exception #"SSL" (connect {:ssl-mode "require"}))))))

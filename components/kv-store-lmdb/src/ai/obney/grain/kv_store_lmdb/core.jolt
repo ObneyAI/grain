@@ -12,7 +12,8 @@
   (:refer-clojure :exclude [get])
   (:require [ai.obney.grain.kv-store.interface.protocol :as p]
             [ai.obney.grain.kv-store-lmdb.lmdb :as lmdb]
-            [jolt.ffi :as ffi])
+            [jolt.ffi :as ffi]
+            [jolt.fibers :as fibers])
   (:import [java.io File]))
 
 (def default-map-size
@@ -286,7 +287,7 @@
 (defn- same-validation? [[validator prefix] other-validator other-prefix]
   (and (identical? validator other-validator) (= prefix other-prefix)))
 
-(defn transact [{:keys [env db max-key-size] :as cache} mode f]
+(defn- transact-on-thread [{:keys [env db max-key-size] :as cache} mode f]
   (when-not (#{:read :write} mode)
     (throw (ex-info "Transaction mode must be :read or :write" {:mode mode})))
   (let [previous (.get transactions)]
@@ -395,6 +396,18 @@
             (free-scratch! scratch))))
       (finally
         (if previous (.set transactions previous) (.remove transactions))))))
+
+(defn transact
+  "Run f in a transaction. LMDB's writer lock belongs to an OS thread, and so
+  does the nesting check above. A fiber (a go block, say) shares its thread
+  with others, which could run in the middle of its transaction, so a fiber's
+  transaction runs on a thread of its own while the fiber waits, parked."
+  [cache mode f]
+  (if (fibers/in-fiber?)
+    (let [[result thrown] @(future (try [(transact-on-thread cache mode f) nil]
+                                        (catch Throwable t [nil t])))]
+      (if thrown (throw thrown) result))
+    (transact-on-thread cache mode f)))
 
 (defrecord KV-Store-LMDB [config]
   p/KVStore

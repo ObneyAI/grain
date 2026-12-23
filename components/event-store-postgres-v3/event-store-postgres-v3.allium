@@ -29,7 +29,9 @@ use "../event-store-v3/event-store-v3.allium" as store
 --   - the connection pool, transactions, fetch sizes and streaming cursor
 --     mechanics; reads expose a reducible, an implementation concern
 --   - the pluggable datasource / credential strategy (password, IAM, ...); a
---     deployment connection concern with no event-store behaviour
+--     deployment connection concern with no event-store behaviour (that a
+--     requested connection option is never silently dropped is governed: see
+--     PostgresConnectionOptions)
 --   - the body serialization format (Fressian) and the tag/type wire encoding;
 --     captured only as the Roundtrip guarantee, not the byte layout
 --   - UUID-v7 as the concrete ordered-id scheme; modelled as an abstract
@@ -266,6 +268,18 @@ contract WatermarkRegistry {
     @invariant RegistryEnumeratesAllTenants
         -- Every tenant that has ever had events committed appears in the result;
         -- enumerating watermarks crosses no tenant's stream and reads no events.
+}
+
+contract PostgresConnectionOptions {
+    connect: (options: Any) -> Any
+
+    @invariant OptionsAreHonouredOrRefused
+        -- A connection option the runtime's driver supports takes effect,
+        -- transport security above all: a store asked to verify the server
+        -- never connects without verifying it. An option the driver cannot
+        -- honour fails the start, naming the option, rather than being
+        -- dropped. Pool tuning with no counterpart in the runtime's pool may
+        -- be ignored, as it changes no connection's behaviour.
 }
 
 contract PostgresTelemetry {

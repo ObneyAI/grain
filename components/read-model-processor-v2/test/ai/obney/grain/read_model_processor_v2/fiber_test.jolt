@@ -1,0 +1,22 @@
+(ns ai.obney.grain.read-model-processor-v2.fiber-test
+  "Read-model code called from go blocks. On Jolt these are fibers: many share
+  one OS thread, which can switch between them at any point."
+  (:require [clojure.test :refer [deftest is]]
+            [ai.obney.grain.read-model-processor-v2.core :as core]
+            [jolt.fibers :as fibers]))
+
+(deftest keys-encoded-by-interleaved-fibers-are-intact
+  (let [ticks (fibers/preempt-ticks)
+        values (mapv (fn [i] [(apply str (repeat 200 (char (+ 97 i)))) i]) (range 16))
+        encode (fn [v] (vec (core/key-encode v)))
+        expected (mapv encode values)]
+    (try
+      ;; Switch fibers often, so that encodings overlap.
+      (fibers/set-preempt-ticks! 1000)
+      (let [running (mapv (fn [i] (fibers/spawn
+                                   (fn [] (try (count (remove #(= (expected i) %)
+                                                              (repeatedly 200 #(encode (values i)))))
+                                               (catch Throwable t (str t))))))
+                          (range 16))]
+        (is (= (repeat 16 0) (mapv fibers/join running))))
+      (finally (fibers/set-preempt-ticks! ticks)))))

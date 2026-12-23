@@ -3,8 +3,8 @@
 [Jolt](https://github.com/jolt-lang/jolt) runs Clojure on Chez Scheme, without
 a JVM. A Grain application can start, serve HTTP, append and read events, and
 build read models on Jolt from the same source it runs on the JVM. Jolt-only
-code lives in `.jolt` files and `:jolt` reader branches, so the JVM build is
-unchanged.
+code lives in `.jolt` files and `:jolt` reader branches, which the JVM does
+not load.
 
 Grain needs Jolt 0.8.35 or later.
 
@@ -77,6 +77,41 @@ Pedestal and SLF4J log lines the Jolt webserver prints.
 | event-notifier-postgres | LISTEN on a jolt-lang/db connection; notifications are read through libpq (`PQconsumeInput`, `PQnotifies`) as soon as they arrive, waiting on the connection's socket with `poll` for up to 100 ms at a time, as pgjdbc's `getNotifications(100)` does on the JVM. |
 | periodic-task | A UNIX cron implementation (`cron.jolt`) replaces cron-utils: five fields, lists, ranges, steps, month and day names, day-of-month or day-of-week as in Vixie cron. It accepts the expressions cron-utils' `CronType/UNIX` accepts and gives the same fire times, across daylight-saving transitions too. |
 | read-model-processor-v2 | RoaringBitmap over CRoaring, the C Roaring library, through `jolt.ffi` (`jolt_host.jolt`). CRoaring and the Java library share Roaring's portable format, so a bitmap written by one reads in the other; `roaring_bitmap_test.clj` checks it against a sorted set and against bytes written by the Java library, on both runtimes. A system libroaring is used when present; otherwise the `roaring-native` task builds the pinned CRoaring release (`native/build.sh`) into `native/`, which needs a C compiler. Key encoding and text search go through `strings.jolt` so keys, their order and search terms match the JVM. Deferred-build ownership reads process start times as the JDK does (`sysctl` on macOS, `/proc` on Linux), to the same millisecond, so JVM and Jolt processes can share an LMDB cache directory. |
+
+## Fibers
+
+A `go` block on Jolt is a fiber. Many fibers share one OS thread, and the
+thread can switch between them at any point, not only at a park. Code that
+relies on "one thread, one caller" (a `ThreadLocal`, a lock owned by a native
+library) is therefore unsafe on a fiber. In Grain:
+
+- an LMDB transaction started from a fiber runs on a thread of its own while
+  the fiber waits, which adds a few tens of microseconds;
+- the read-model key codec reuses a buffer per thread, but not on a fiber.
+
+## PostgreSQL connection options
+
+On the JVM, HikariCP passes options it does not know to pgjdbc. On Jolt,
+the ones libpq has a counterpart for are translated: `:ssl`, `:ssl-mode`,
+`:ssl-root-cert`, `:ssl-cert`, `:ssl-key`, `:ssl-password`,
+`:channel-binding`, `:application-name`, `:connect-timeout` and `:options`.
+As in pgjdbc, `:ssl true` alone means `verify-full`. libpq reads a PEM key,
+where pgjdbc reads PKCS-8 DER. Pool settings with no counterpart, such as
+`:minimum-idle` and `:pool-name`, are ignored. Any other option fails the
+start with an error naming it. The notifier's connection takes the same
+options.
+
+## Component tests
+
+```sh
+cd scripts/jolt-tests
+jolt -M:jolt                 # everything
+jolt -M:jolt kv-store-lmdb   # namespaces whose name contains this
+```
+
+`src/test_runner.clj` lists the namespaces and the few tests skipped, each with
+its reason. The PostgreSQL tests need `PG_EVENT_STORE_TESTS=true` and the `PG_*`
+settings the JVM integration tests use.
 
 ## Limits
 

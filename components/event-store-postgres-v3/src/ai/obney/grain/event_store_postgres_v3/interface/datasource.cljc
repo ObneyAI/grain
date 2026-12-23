@@ -28,14 +28,17 @@
    jolt-lang/db pooled datasource over the native libpq driver, taking the
    same pool options (maximum-pool-size, connection-timeout, idle-timeout,
    max-lifetime), whose connections report SQLStates in their error text (see
-   the libpq namespace)."
+   the libpq namespace). Connection options such as pgjdbc's ssl-mode become
+   libpq parameters, and one libpq cannot honour is refused (see
+   event-store-v3's interface.libpq-uri)."
   (:require #?@(:jolt [;; db.jdbc first: it routes a URI string to libpq,
                        ;; credentials included, rather than through
                        ;; clojure.jdbc's URI parsing, which drops them.
                        [db.jdbc]
                        [db.datasource :as ds]
                        [db.pool :as pool]
-                       [ai.obney.grain.event-store-postgres-v3.libpq :as libpq]]
+                       [ai.obney.grain.event-store-postgres-v3.libpq :as libpq]
+                       [ai.obney.grain.event-store-v3.interface.libpq-uri :as libpq-uri]]
                 :clj [[hikari-cp.core :as hikari]])
             [ai.obney.grain.event-store-v3.interface.write-retry :as retry]))
 
@@ -52,7 +55,7 @@
        (let [options (retry/datasource-options config)
              pool-ref (atom nil)
              datasource (ds/pooled-datasource
-                         (libpq/uri (assoc config :username username :password password))
+                         (libpq-uri/uri (assoc (dissoc config :auth) :username username :password password))
                          (cond-> {:init libpq/verbose-errors!
                                   ;; Kept so pool-state can count waiting borrowers.
                                   :pool-fn (fn [connector opts]
