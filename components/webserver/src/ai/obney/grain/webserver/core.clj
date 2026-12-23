@@ -8,7 +8,9 @@
   {::server {::http/port 8080
              ::http/host "0.0.0.0"
              ::http/type :jetty
-             ::http/routes #(route/expand-routes #{["/" :get (fn [_req] {:status 200 :body "Hello, world!"}) :route-name :default]})
+             ;; A routing table, not a function: Pedestal calls a function on
+             ;; every request, to pick up route changes in development.
+             ::http/routes (route/expand-routes #{["/" :get (fn [_req] {:status 200 :body "Hello, world!"}) :route-name :default]})
              ::http/join? false}})
 
 (defmethod ig/init-key ::server [_ config]
@@ -30,7 +32,7 @@
                      :http/join? ::http/join?
                      :http/routes ::http/routes}))
      routes 
-     (assoc-in [::server ::http/routes] #(route/expand-routes routes)))))
+     (assoc-in [::server ::http/routes] (route/expand-routes routes)))))
 
 (defn stop 
   [webserver]
