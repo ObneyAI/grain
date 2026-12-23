@@ -323,6 +323,13 @@ surface NodeLifecycle {
 
     contracts:
         fulfils CoordinationWrites
+
+    @guarantee StopWaitsForRunningWork
+        -- Once a stop has returned, the node does no more work: heartbeats,
+        -- assignment cycles and processing that had begun have finished, and
+        -- none begins afterwards. The runtime may then release the event store
+        -- and cache the node was using. If running work does not finish in a
+        -- bounded time, the stop fails instead of returning.
 }
 
 -- The cluster-wide coordination boundary this spec fulfils.

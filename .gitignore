@@ -2,6 +2,7 @@
 **/target
 **/.artifacts
 **/.cpcache
+**/.jolt/cpcache
 **/.DS_Store
 **/.gradle
 

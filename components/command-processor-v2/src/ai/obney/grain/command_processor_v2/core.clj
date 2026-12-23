@@ -5,7 +5,7 @@
    [ai.obney.grain.anomalies.interface :refer [anomaly?]]
    [com.brunobonacci.mulog :as u]
    [cognitect.anomalies :as anom]
-   [malli.core :as mc]
+   [ai.obney.grain.schema-util.interface :as schema-util]
    [malli.error :as me]))
 
 (def ^:private expected-rejections
@@ -93,13 +93,13 @@
          command-name (:command/name command)
          handler (get-in command-registry [command-name :handler-fn])]
      (let [result (if handler
-                    (if-let [_ (and (mc/validate command-name command)
-                                    (mc/validate ::command-schema/command command))]
+                    (if-let [_ (and (schema-util/validate command-name command)
+                                    (schema-util/validate ::command-schema/command command))]
                       (execute-command handler context)
                       {::anom/category ::anom/incorrect
                        ::anom/message "Invalid Command: Failed Schema Validation"
-                       :error/explain (me/humanize (or (mc/explain command-name command)
-                                                       (mc/explain ::command-schema/command command)))})
+                       :error/explain (me/humanize (or (schema-util/explain command-name command)
+                                                       (schema-util/explain ::command-schema/command command)))})
                     {::anom/category ::anom/not-found
                      ::anom/message "Unknown Command"})
            category (::anom/category result)

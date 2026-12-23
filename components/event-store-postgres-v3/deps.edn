@@ -6,5 +6,13 @@
         com.brunobonacci/mulog {:mvn/version "0.9.0"}
         com.cognitect/anomalies {:mvn/version "0.1.12"}
         danlentz/clj-uuid {:mvn/version "0.2.0"}}
+ ;; On Jolt this component needs libpq installed: see "Native libraries" in
+ ;; docs/jolt.md. jolt-lang/db declares it optional, so without this a missing
+ ;; libpq would only show when the first connection is opened. Homebrew's is
+ ;; keg-only, outside the loader's path.
+ :jolt/native [{:name "libpq"
+                :darwin ["libpq.5.dylib" "/opt/homebrew/opt/libpq/lib/libpq.5.dylib"
+                         "/usr/local/opt/libpq/lib/libpq.5.dylib"]
+                :linux ["libpq.so.5" "libpq.so"]}]
  :aliases {:test {:extra-paths ["test"]
                   :extra-deps {}}}}

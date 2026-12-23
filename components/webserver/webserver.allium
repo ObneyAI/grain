@@ -67,6 +67,12 @@ contract ServerLifecycle {
         -- no route set is supplied, it serves a single trivial default route
         -- instead, so a freshly started server is always reachable.
 
+    @invariant RoutesAreFixedAtStart
+        -- The route set is read once, when the server starts. Serving a request
+        -- never re-reads or re-expands it, so what a request costs does not
+        -- grow with the size of the route set beyond matching its path. A
+        -- malformed route set fails the start rather than the first request.
+
     @invariant EphemeralPortReadBack
         -- Starting with port 0 binds an OS-chosen ephemeral port; the actual
         -- bound port is then readable from the returned server instance. Starting

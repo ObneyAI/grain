@@ -1,0 +1,91 @@
+(ns ai.obney.grain.read-model-processor-v2.process-test
+  "Process identity on Jolt: start times in epoch milliseconds as the JVM's
+  ProcessHandle reports them, and liveness checks cheap enough for the
+  deferred-build wait loop."
+  (:require [clojure.java.shell :as shell]
+            [clojure.string :as string]
+            [clojure.test :refer [deftest is testing]]
+            [ai.obney.grain.read-model-processor-v2.process :as process]))
+
+(defn- ps-start-seconds
+  "Start time of pid from ps(1), in epoch seconds."
+  [pid]
+  (let [{:keys [out]} (shell/sh "ps" "-o" "lstart=" "-p" (str pid)
+                                :env {"TZ" "UTC" "LC_ALL" "C" "PATH" "/bin:/usr/bin"})
+        [_ mon day clock year] (string/split (string/trim out) #"\s+")
+        month (inc (.indexOf ["Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec"] mon))]
+    (quot (.toEpochMilli (java.time.Instant/parse
+                          (format "%s-%02d-%02dT%sZ" year month (parse-long day) clock)))
+          1000)))
+
+(defn- spawn []
+  (let [before (System/currentTimeMillis)
+        p (.start (ProcessBuilder. ["sleep" "30"]))
+        after (System/currentTimeMillis)]
+    {:process p :pid (.pid p) :before before :after after}))
+
+(defn- stop! [{:keys [process]}]
+  (.destroy process)
+  (.waitFor process))
+
+(deftest self-start-time
+  (let [{:keys [pid started]} (process/self)]
+    (is (= pid (.pid (java.lang.ProcessHandle/current))))
+    (is (integer? started))
+    (testing "agrees with ps to the second"
+      (is (= (ps-start-seconds pid) (quot started 1000))))
+    (testing "is stable across calls"
+      (is (= started (process/start-ms pid) (process/start-ms pid))))
+    (is (process/running? pid started))
+    (is (not (process/running? pid (inc started))))))
+
+(def ^:private linux?
+  (string/includes? (string/lower-case (str (System/getProperty "os.name"))) "linux"))
+
+(deftest start-time-has-millisecond-precision
+  (let [children (repeatedly 4 spawn)
+        ;; macOS keeps microseconds and the JVM truncates to the millisecond,
+        ;; so a start can read one ms below `before`. Linux (and the JDK there)
+        ;; adds 10 ms clock ticks to a boot time in whole seconds, so a start
+        ;; can read up to a second, plus a tick, below `before`.
+        slack-ms (if linux? 1010 1)]
+    (try
+      (doseq [{:keys [pid before after]} children]
+        (let [started (process/start-ms pid)]
+          (testing "falls between the wall clock just before and after the spawn"
+            (is (<= (- before slack-ms) started after) (str pid " " before " " started " " after)))))
+      (testing "is not rounded to the second"
+        (is (some #(pos? (mod (process/start-ms (:pid %)) 1000)) children)))
+      (finally (run! stop! children)))))
+
+(deftest dead-process
+  (let [child (spawn)
+        pid (:pid child)
+        started (process/start-ms pid)]
+    (is (process/running? pid started))
+    (stop! child)
+    (is (nil? (process/start-ms pid)))
+    (is (not (process/running? pid started)))))
+
+(deftest running-is-cheap
+  (let [{:keys [pid started]} (process/self)
+        t0 (System/nanoTime)]
+    (dotimes [_ 1000] (process/running? pid started))
+    (let [ms (/ (- (System/nanoTime) t0) 1e6)]
+      (println "1000 running? calls:" ms "ms")
+      (is (< ms 1000.0)))))
+
+(deftest procfs-start-time
+  ;; ProcessHandleImpl_linux.c: btime * 1000 + starttime * 1000 / CLK_TCK.
+  (let [root (str (System/getProperty "java.io.tmpdir") "/grain-procfs-" (random-uuid))]
+    (try
+      (.mkdirs (java.io.File. (str root "/4242")))
+      (spit (str root "/stat") "cpu  1 2 3 4\nintr 0\nctxt 99\nbtime 1796000000\nprocesses 7\n")
+      (spit (str root "/4242/stat")
+            (str "4242 (a) b (c)) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 "
+                 "123457 1000 200 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0\n"))
+      (let [start-ms (#'process/procfs-source root)]
+        (is (= 1796001234570 (start-ms 4242)))
+        (is (nil? (start-ms 4243))))
+      (finally
+        (doseq [f (reverse (file-seq (java.io.File. root)))] (.delete f))))))

@@ -102,6 +102,64 @@ jobs:
       - name: Run live-test
         run: clojure -M:dev scripts/live-test.clj
 
+  jolt-component-tests:
+    name: Component tests on Jolt
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: grain_test_v3
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PG_EVENT_STORE_TESTS: 'true'
+      PG_HOST: localhost
+      PG_PORT: '5432'
+      PG_USER: postgres
+      PG_PASSWORD: password
+      PG_DATABASE: grain_test_v3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpq5 liblmdb0 libsqlite3-0
+          sudo sh scripts/install-croaring.sh
+      - name: Install Jolt
+        run: sudo sh scripts/install-jolt.sh
+      - name: Run component tests on Jolt
+        working-directory: scripts/jolt-tests
+        run: jolt -M:jolt
+      - name: Create a database for the standalone node
+        run: psql -h localhost -U postgres -c 'CREATE DATABASE node_smoke'
+        env:
+          PGPASSWORD: password
+      - name: Build and run a standalone node
+        env:
+          PG_DATABASE: node_smoke
+        run: sh scripts/jolt-build/smoke-test.sh
+
+  live-scenario-jolt:
+    name: Live scenario on Jolt (live-test.clj)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-clojure
+      - name: Run live-test with Jolt nodes
+        env:
+          CP_TEST_RUNTIME: jolt
+        run: clojure -M:dev scripts/live-test.clj
+
   routing-test:
     name: Routing (routing-test.clj)
     runs-on: ubuntu-latest

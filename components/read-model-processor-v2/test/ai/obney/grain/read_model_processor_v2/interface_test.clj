@@ -1627,7 +1627,7 @@
                            x (reduce (fn [x _] (+ (* 256 x) (bit-and 255 (.get in)))) 0N (range n))]
                        (long (cond (= tag 32) 0
                                    (> tag 32) x
-                                   :else (- (- (.pow (biginteger 256) (int n)) 1 x)))))
+                                   :else (- (- (reduce *' 1N (repeat n 256)) 1 x)))))
       (= tag 48) (UUID. (.getLong in) (.getLong in))
       (<= 56 tag 58) (keyword (fold-key-read-ordered-string! in (- tag 56)))
       (= tag 64) (loop [out []]
@@ -1682,13 +1682,26 @@
   (doseq [unsupported [1.1 1/2 (inc (bigint Long/MAX_VALUE)) {} #{} '(1)]]
     (is (thrown? clojure.lang.ExceptionInfo (core/key-encode unsupported)))))
 
+(defn- unit-strings
+  "One-unit strings of those UTF-16 units a string can hold: every unit on the
+  JVM. Jolt strings hold code points, so there a surrogate cannot stand alone."
+  [units]
+  (into [] (comp (map (fn [unit] [unit (str (char unit))]))
+                 (filter (fn [[unit s]] (= unit (int (.charAt ^String s 0)))))
+                 (map second))
+        units))
+
+(deftest unit-strings-cover-every-utf16-unit
+  (is (= 65536 (count (unit-strings (range 65536))))))
+
 (deftest ordered-decoding-preserves-values-and-field-boundaries
-  (doseq [value [nil false true Long/MIN_VALUE -1 0 1 Long/MAX_VALUE
+  (doseq [value (into (unit-strings [0xd800])
+                [nil false true Long/MIN_VALUE -1 0 1 Long/MAX_VALUE
                  #uuid "00000000-0000-0000-0000-000000000000"
                  #uuid "ffffffff-ffff-ffff-ffff-ffffffffffff"
-                 :catalog/course :plain "" "a\u0000b" "\ud83d\ude00" "\ud800"
+                 :catalog/course :plain "" "a\u0000b" "\ud83d\ude00"
                  [] [nil false ["nested" 42 [:catalog/course true]]]
-                 (String. (char-array (map char (range 65536))))]]
+                 (apply str (unit-strings (range 65536)))])]
     (let [encoded (core/key-encode value)
           data (core/key-join (byte-array [99 98 97]) encoded (core/key-encode "following field"))]
       (is (= value (fold-key-decode-ordered encoded)))
@@ -1708,16 +1721,18 @@
 
 (deftest string-encoding-preserves-stored-bytes
   ;; OPT-8 wire bytes (mixed-script string code), unsigned decimal values.
-  (doseq [[value expected] [["" [16 0 0]]
+  (doseq [[value expected] (into (mapv vector (unit-strings [0xd800 0xdfff])
+                                       [[18 216 0 0 0] [18 223 255 0 0]])
+                           [["" [16 0 0]]
                            ["Ada" [17 65 99 96 0]]
                            ["\u0000" [16 0 1 0 0 0]]
                            ["\u00ff\u0100" [17 255 255 1 0 0 0]]
                            ["\ud83d\ude00" [18 216 61 222 0 0 0]]
-                           ["\ud800" [18 216 0 0 0]]
-                           ["\udfff" [18 223 255 0 0]]
                            [:a/b [57 97 46 97 0]]
-                           [0 [32]] [-1 [31 254]] [256 [34 1 0]]]]
-    (is (= expected (mapv #(bit-and 255 %) (core/key-encode value)))))
+                           [0 [32]] [-1 [31 254]] [256 [34 1 0]]])]
+    (is (= expected (mapv #(bit-and 255 %) (core/key-encode value))))))
+
+(deftest string-encoding-of-every-utf16-unit-is-frozen
   ;; Cover every UTF-16 code unit, including unpaired surrogates. The digest
   ;; freezes the OPT-8 encoding; the length checks the state code:
   ;; 1 tag + 3 + 3 (units 0, 1) + 2 (unit 2) + 253 + 3 (unit 256) + 2 x 65279 + 2.
@@ -2744,12 +2759,13 @@
 (deftest ordered-codec-preserves-all-utf16-units-and-boundaries
   (compact-cache-fixture
     (fn []
-      (let [units (mapv #(str (char %)) (range 65536))
+      (let [units (unit-strings (range 65536))
             encoded (mapv core/key-encode units)]
         (is (every? true? (map #(= %1 (fold-key-decode-ordered %2)) units encoded)))
         (is (every? neg? (map #(Arrays/compareUnsigned ^bytes %1 ^bytes %2) encoded (rest encoded))))
         (is (every? pos? (map #(Arrays/compareUnsigned ^bytes (core/key-descending %1) ^bytes (core/key-descending %2)) encoded (rest encoded)))))
-      (doseq [a ["" "a" "a\u0000" "\u0000" "\u007f" "\u0080" "\u0101" "\ud800" "\udc00" "\ud800\udc00" "\ue000" "\uffff"]
+      (doseq [a (into (unit-strings [0xd800 0xdc00])
+                      ["" "a" "a\u0000" "\u0000" "\u007f" "\u0080" "\u0101" "\ud800\udc00" "\ue000" "\uffff"])
               b ["" "a" "\u0000" "\u0101" "\uffff"]]
         (is (= [a [b :x] 17] (fold-key-decode-ordered (core/key-encode [a [b :x] 17]))))
         (let [prefix (core/key-tuple-prefix [a]) value (core/key-encode [a b])]
@@ -2780,13 +2796,14 @@
 (deftest compact-codec-preserves-utf16-order-and-doubled-legacy-size-bound
   (compact-cache-fixture
     (fn []
-      (let [units (mapv #(str (char %)) (range 65536))
+      (let [units (unit-strings (range 65536))
             encoded (mapv core/key-encode-compact units)]
         (is (every? true? (map #(= %1 (core/key-decode-compact %2)) units encoded)))
         (is (every? neg? (map #(Arrays/compareUnsigned ^bytes %1 ^bytes %2) encoded (rest encoded))))
         (is (every? true? (map #(<= (alength ^bytes %2) (* 2 (alength ^bytes (core/key-encode %1)))) units encoded)))
-        (doseq [value ["" "a\u0000b" "\ud800" "\udc00" "\ud800\udc00"
-                       ["a" ["\u0101" :x] 1] [false 9 (UUID. 1 2)]]]
+        (doseq [value (into (unit-strings [0xd800 0xdc00])
+                            ["" "a\u0000b" "\ud800\udc00"
+                             ["a" ["\u0101" :x] 1] [false 9 (UUID. 1 2)]])]
           (is (= value (core/key-decode-compact (core/key-encode-compact value)))))))))
 
 (deftest absent-identity-selection-at-physical-key-boundary-is-empty

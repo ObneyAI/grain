@@ -1,0 +1,177 @@
+(ns ai.obney.grain.read-model-processor-v2.jolt-host
+  "org.roaringbitmap.RoaringBitmap on Jolt, over CRoaring, the C Roaring
+  library. Jolt does not run Java libraries, so this class wraps CRoaring
+  (declared as :jolt/native \"roaring\" in this component's deps.edn) and is
+  loaded on the first reference to it through :jolt/provides.
+
+  It covers the surface core.clj uses: add, remove, contains, or, andNot,
+  isEmpty, getCardinality, toArray, removeRunCompression, serializedSizeInBytes,
+  serialize, deserialize, the static andCardinality, and value equality; and for
+  tests, range add and the static bitmapOf. Serialization is Roaring's portable
+  format, which CRoaring and the Java library share: a bitmap written by one
+  reads in the other.
+
+  Each bitmap owns one CRoaring bitmap. A Cleaner frees it once the Jolt object
+  is unreachable."
+  (:require [clojure.string :as string]
+            [jolt.ffi :as ffi])
+  (:import [java.lang.ref Cleaner Reference]
+           [java.nio ByteBuffer]))
+
+;; --- CRoaring (roaring.h) ------------------------------------------------------
+
+(ffi/defcfn rb-create "roaring_bitmap_create_with_capacity" [:uint32] :pointer)
+(ffi/defcfn rb-free "roaring_bitmap_free" [:pointer] :void)
+(ffi/defcfn rb-add "roaring_bitmap_add" [:pointer :uint32] :void)
+(ffi/defcfn rb-add-range "roaring_bitmap_add_range" [:pointer :uint64 :uint64] :void)
+(ffi/defcfn rb-remove "roaring_bitmap_remove" [:pointer :uint32] :void)
+(ffi/defcfn rb-contains "roaring_bitmap_contains" [:pointer :uint32] :bool)
+(ffi/defcfn rb-or-inplace "roaring_bitmap_or_inplace" [:pointer :pointer] :void)
+(ffi/defcfn rb-andnot-inplace "roaring_bitmap_andnot_inplace" [:pointer :pointer] :void)
+(ffi/defcfn rb-and-cardinality "roaring_bitmap_and_cardinality" [:pointer :pointer] :uint64)
+(ffi/defcfn rb-is-empty "roaring_bitmap_is_empty" [:pointer] :bool)
+(ffi/defcfn rb-cardinality "roaring_bitmap_get_cardinality" [:pointer] :uint64)
+(ffi/defcfn rb-to-uint32-array "roaring_bitmap_to_uint32_array" [:pointer :pointer] :void)
+(ffi/defcfn rb-remove-run-compression "roaring_bitmap_remove_run_compression" [:pointer] :bool)
+(ffi/defcfn rb-portable-size "roaring_bitmap_portable_size_in_bytes" [:pointer] :size_t)
+(ffi/defcfn rb-portable-serialize "roaring_bitmap_portable_serialize" [:pointer :pointer] :size_t)
+(ffi/defcfn rb-portable-deserialize "roaring_bitmap_portable_deserialize_safe" [:pointer :size_t] :pointer)
+(ffi/defcfn rb-equals "roaring_bitmap_equals" [:pointer :pointer] :bool)
+
+(defn- created ^long []
+  (let [p (rb-create 0)]
+    (when (ffi/null? p) (throw (OutOfMemoryError. "CRoaring could not allocate a bitmap")))
+    p))
+
+;; --- ownership -------------------------------------------------------------------
+;; A bitmap's CRoaring pointer lives in a one-slot box that the Cleaner action
+;; also holds, so deserialize can swap the pointer and the action still frees
+;; whichever one the bitmap owns last. The action must not hold the bitmap
+;; itself, or it would never become unreachable.
+
+(def ^:private cleaner (Cleaner/create))
+
+(defn- free-action [^longs box]
+  (fn []
+    (let [p (aget box 0)]
+      (aset box 0 0)
+      (when-not (zero? p) (rb-free p)))))
+
+(defn- u32 ^long [x] (bit-and (long x) 0xffffffff))
+
+;; --- RoaringBitmap ---------------------------------------------------------------
+
+(definterface IRoaringBitmap
+  (add [x])
+  (add [start end])
+  (remove [x])
+  (contains [x])
+  (or [other])
+  (andNot [other])
+  (isEmpty [])
+  (getCardinality [])
+  (toArray [])
+  (removeRunCompression [])
+  (serializedSizeInBytes [])
+  (serialize [out])
+  (deserialize [in])
+  (pointer []))
+
+;; Every method reads the pointer, calls CRoaring, and then fences `this`, so the
+;; bitmap stays reachable, and its CRoaring bitmap unfreed, until the call is done.
+(deftype RoaringBitmap [^longs box]
+  IRoaringBitmap
+  (add [this x] (rb-add (aget box 0) (u32 x)) (Reference/reachabilityFence this) nil)
+  (add [this start end]
+    ;; Roaring's add(long rangeStart, long rangeEnd): [start, end).
+    (when (< (long start) (long end)) (rb-add-range (aget box 0) (long start) (long end)))
+    (Reference/reachabilityFence this)
+    nil)
+  (remove [this x] (rb-remove (aget box 0) (u32 x)) (Reference/reachabilityFence this) nil)
+  (contains [this x]
+    (let [r (rb-contains (aget box 0) (u32 x))] (Reference/reachabilityFence this) r))
+  (or [this other]
+    (rb-or-inplace (aget box 0) (.pointer ^RoaringBitmap other))
+    (Reference/reachabilityFence this)
+    (Reference/reachabilityFence other)
+    nil)
+  (andNot [this other]
+    (rb-andnot-inplace (aget box 0) (.pointer ^RoaringBitmap other))
+    (Reference/reachabilityFence this)
+    (Reference/reachabilityFence other)
+    nil)
+  (isEmpty [this] (let [r (rb-is-empty (aget box 0))] (Reference/reachabilityFence this) r))
+  (getCardinality [this]
+    (let [r (rb-cardinality (aget box 0))] (Reference/reachabilityFence this) (int r)))
+  (toArray [this]
+    (let [p (aget box 0)
+          n (rb-cardinality p)
+          out (if (zero? n)
+                (int-array 0)
+                (with-open [arena (ffi/confined-arena)]
+                  (let [buf (ffi/alloc arena (* 4 n))]
+                    (rb-to-uint32-array p buf)
+                    (ffi/read-array buf :int32 n))))]
+      (Reference/reachabilityFence this)
+      out))
+  (removeRunCompression [this]
+    (let [r (rb-remove-run-compression (aget box 0))] (Reference/reachabilityFence this) r))
+  (serializedSizeInBytes [this]
+    (let [r (rb-portable-size (aget box 0))] (Reference/reachabilityFence this) (int r)))
+  (serialize [this out]
+    (let [p (aget box 0)
+          raw (byte-array (rb-portable-size p))]
+      (ffi/with-byte-array-pointer raw (fn [ptr _] (rb-portable-serialize p ptr)))
+      (Reference/reachabilityFence this)
+      (.put ^ByteBuffer out raw))
+    nil)
+  (deserialize [this in]
+    (let [^ByteBuffer in in
+          raw (byte-array (.remaining in))
+          _ (.get in raw)
+          q (ffi/with-byte-array-pointer raw (fn [ptr n] (rb-portable-deserialize ptr n)))]
+      (when (ffi/null? q) (throw (java.io.IOException. "CRoaring could not read the serialized bitmap")))
+      (let [old (aget box 0)]
+        (aset box 0 q)
+        (rb-free old))
+      (Reference/reachabilityFence this))
+    nil)
+  (pointer [_] (aget box 0))
+  Object
+  (equals [this other]
+    (or (identical? this other)
+        (and (instance? RoaringBitmap other)
+             (let [r (rb-equals (aget box 0) (.pointer ^RoaringBitmap other))]
+               (Reference/reachabilityFence this)
+               (Reference/reachabilityFence other)
+               r))))
+  (hashCode [this] (hash (vec (.toArray this))))
+  (toString [this] (str "{" (string/join "," (map #(Integer/toUnsignedLong %) (.toArray this))) "}")))
+
+(defn new-bitmap
+  "An empty RoaringBitmap that owns a new CRoaring bitmap."
+  []
+  (let [box (long-array 1)]
+    (aset box 0 (created))
+    (let [b (RoaringBitmap. box)]
+      (.register ^Cleaner cleaner b (free-action box))
+      b)))
+
+(defn and-cardinality [^RoaringBitmap a ^RoaringBitmap b]
+  (let [r (rb-and-cardinality (.pointer a) (.pointer b))]
+    (Reference/reachabilityFence a)
+    (Reference/reachabilityFence b)
+    (int r)))
+
+(defn bitmap-of
+  "RoaringBitmap.bitmapOf(int...): a bitmap of the given values."
+  [& values]
+  (let [b (new-bitmap)]
+    (doseq [v (if (and (= 1 (count values)) (not (number? (first values)))) (first values) values)]
+      (.add b v))
+    b))
+
+(doseq [class-name ["org.roaringbitmap.RoaringBitmap" "RoaringBitmap"]]
+  (clojure.core/__register-class-ctor! class-name new-bitmap)
+  (clojure.core/__register-class-statics! class-name {"andCardinality" and-cardinality
+                                                      "bitmapOf" bitmap-of}))

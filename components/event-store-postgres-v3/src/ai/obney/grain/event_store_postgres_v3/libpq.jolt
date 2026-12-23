@@ -1,0 +1,24 @@
+(ns ai.obney.grain.event-store-postgres-v3.libpq
+  "Connection settings Jolt's PostgreSQL driver (jolt-lang/db, over libpq)
+  does not make itself.
+
+  pgjdbc reports a server error's SQLState through SQLException.getSQLState;
+  jolt-lang/db reports only libpq's error text. With libpq's verbose error
+  verbosity that text carries the SQLState (\"ERROR:  55P03: canceling
+  statement due to lock timeout\"), whatever language the server writes its
+  messages in, and write-retry reads it from there."
+  (:require [jolt.ffi :as ffi]
+            [jdbc.proto :as proto]))
+
+;; libpq-fe.h: PGVerbosity
+(def ^:private PQERRORS-VERBOSE 2)
+
+;; Only touches client-side connection state, so not :blocking.
+(ffi/defcfn PQsetErrorVerbosity "PQsetErrorVerbosity" [:pointer :int] :int)
+
+(defn verbose-errors!
+  "Make libpq include the SQLState in conn's error messages. conn is a
+  clojure.jdbc connection over jolt-lang/db, as db.datasource opens it."
+  [conn]
+  (PQsetErrorVerbosity (jolt.host/ref-get (proto/connection conn) :handle) PQERRORS-VERBOSE)
+  conn)

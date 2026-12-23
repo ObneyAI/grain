@@ -417,6 +417,9 @@
     (try
       (when (= form (macroexpand-1 form))
         (throw (ex-info "defquery did not expand" {})))
+      ;; The JVM compiler wraps what a macro throws; Jolt does not.
+      (catch clojure.lang.ExceptionInfo e
+        (ex-data e))
       (catch clojure.lang.Compiler$CompilerException e
         (ex-data (ex-cause e))))))
 

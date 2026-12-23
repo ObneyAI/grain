@@ -1,0 +1,40 @@
+;; JVM-versus-Jolt benchmarks. The same benchmark namespaces run on both
+;; runtimes; see README.md.
+;;
+;;   JVM:  clojure -M:jvm -m bench.main <benchmark> [options]
+;;   Jolt: jolt -M:jolt -m bench.main <benchmark> [options]
+{:paths ["src"]
+ :deps {poly/anomalies {:local/root "../../../components/anomalies"}
+        poly/command-processor-v2 {:local/root "../../../components/command-processor-v2"}
+        poly/core-async-thread-pool {:local/root "../../../components/core-async-thread-pool"}
+        poly/event-model {:local/root "../../../components/event-model"}
+        poly/event-retention {:local/root "../../../components/event-retention"}
+        poly/event-store-postgres-v3 {:local/root "../../../components/event-store-postgres-v3"}
+        poly/event-store-sqlite-v3 {:local/root "../../../components/event-store-sqlite-v3"}
+        poly/event-store-v3 {:local/root "../../../components/event-store-v3"}
+        poly/event-tailer {:local/root "../../../components/event-tailer"}
+        poly/fressian-util {:local/root "../../../components/fressian-util"}
+        poly/kv-store {:local/root "../../../components/kv-store"}
+        poly/kv-store-lmdb {:local/root "../../../components/kv-store-lmdb"}
+        poly/periodic-task {:local/root "../../../components/periodic-task"}
+        poly/pubsub {:local/root "../../../components/pubsub"}
+        poly/query-processor {:local/root "../../../components/query-processor"}
+        poly/query-schema {:local/root "../../../components/query-schema"}
+        poly/read-model-processor-v2 {:local/root "../../../components/read-model-processor-v2"}
+        poly/schema-util {:local/root "../../../components/schema-util"}
+        poly/time {:local/root "../../../components/time"}
+        poly/todo-processor-v2 {:local/root "../../../components/todo-processor-v2"}
+        poly/webserver {:local/root "../../../components/webserver"}}
+ :aliases
+ {:jvm {:jvm-opts ["-Xmx8g"
+                   "--add-opens=java.base/java.nio=ALL-UNNAMED"
+                   "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED"]}
+  :jolt {:extra-deps {obneyai/grain-jolt {:local/root "../../../projects/grain-jolt"}}
+         :override-deps {com.github.seancorfield/next.jdbc {:git/url "https://github.com/jolt-lang/db.git"
+                                                            :git/sha "887ad44ce5c4081f1966a8234ae7b7a1d8b0e154"}
+                         org.clj-commons/primitive-math {:git/url "https://github.com/jolt-lang/primitive-math.git"
+                                                         :git/sha "aec7c147d6b88bd7bf5d1000ac46c47eeab8a9ee"}
+                         org.clojure/tools.logging {:git/url "https://github.com/jolt-lang/logging.git"
+                                                    :git/sha "c5011343e03e9e92ccacb85fe22f3544a89d3472"}
+                         com.brunobonacci/mulog {:git/url "https://github.com/jlt-commons/mulog.git"
+                                                 :git/sha "bad02275597f0d40bdaa3ccfc8c6786529aa88ec"}}}}}

@@ -6,7 +6,7 @@
             [clojure.core.async :as async]
             [com.brunobonacci.mulog :as u]
             [cognitect.anomalies :as anom]
-            [malli.core :as mc]
+            [ai.obney.grain.schema-util.interface :as schema-util]
             [malli.error :as me]
             [io.pedestal.http.body-params :as body-params]
             [cognitect.transit :as transit]))
@@ -70,7 +70,7 @@
      [::request request]
      (try
        (let [command (decode-command (get-in request [:transit-params :command]))]
-         (if-let [error (me/humanize (mc/explain ::command-schema/command command))]
+         (if-let [error (me/humanize (schema-util/explain ::command-schema/command command))]
            (assoc http-context :response
                   (prep-response
                    (process-command-result

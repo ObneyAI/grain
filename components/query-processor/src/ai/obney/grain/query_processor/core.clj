@@ -3,7 +3,7 @@
    [ai.obney.grain.query-schema.interface :as query-schema]
    [com.brunobonacci.mulog :as u]
    [cognitect.anomalies :as anom]
-   [malli.core :as mc]
+   [ai.obney.grain.schema-util.interface :as schema-util]
    [malli.error :as me]))
 
 (def ^:private expected-rejections
@@ -39,8 +39,8 @@
          handler (get-in query-registry [query-name :handler-fn])]
      (let [result
            (if handler
-             (if-let [_ (and (mc/validate query-name query)
-                             (mc/validate ::query-schema/query query))]
+             (if-let [_ (and (schema-util/validate query-name query)
+                             (schema-util/validate ::query-schema/query query))]
                (let [handler-result
                      (try
                        (handler context)
@@ -60,8 +60,8 @@
                    handler-result))
                {::anom/category ::anom/incorrect
                 ::anom/message "Invalid Query: Failed Schema Validation"
-                :error/explain (me/humanize (or (mc/explain query-name query)
-                                                (mc/explain ::query-schema/query query)))})
+                :error/explain (me/humanize (or (schema-util/explain query-name query)
+                                                (schema-util/explain ::query-schema/query query)))})
              {::anom/category ::anom/not-found
               ::anom/message "Unknown Query"})
            category (::anom/category result)

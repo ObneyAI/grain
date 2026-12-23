@@ -12,7 +12,9 @@
             [clojure.set]
             [cognitect.anomalies :as anom]
             [clj-uuid :as uuid])
-  (:import [java.time Instant Duration]))
+  (:import [java.time Instant Duration]
+           [java.util.concurrent TimeUnit]
+           [java.util.concurrent.locks ReentrantLock]))
 
 (defn project-active-nodes
   "Project active-nodes read model, filtering out stale nodes."
@@ -163,6 +165,37 @@
       (catch Throwable t
         (u/log ::coordinator-error :exception t)))))
 
+(def ^:private cycle-stop-timeout-ms 30000)
+
+(defn- start-schedule
+  "Run f at each interval until stop-schedule."
+  [interval f]
+  (let [lock (ReentrantLock.)
+        stopped? (atom false)]
+    {:lock lock
+     :stopped? stopped?
+     :schedule (chime/chime-at
+                (chime/periodic-seq (Instant/now) interval)
+                (fn [time]
+                  (.lock lock)
+                  (try
+                    (when-not @stopped? (f time))
+                    (finally (.unlock lock)))))}))
+
+(defn- close-schedule
+  "Start no more runs. A run in progress continues; see await-schedule."
+  [{:keys [stopped? schedule]}]
+  (reset! stopped? true)
+  (.close ^java.lang.AutoCloseable schedule))
+
+(defn- await-schedule
+  "Wait for a run in progress on a closed schedule. Closing a chime schedule
+   does not: it returns while its function is still running. False on timeout."
+  [{:keys [^ReentrantLock lock]}]
+  (if (.tryLock lock cycle-stop-timeout-ms TimeUnit/MILLISECONDS)
+    (do (.unlock lock) true)
+    false))
+
 (defn start
   "Start the control plane for this node. Returns a map that can be passed to `stop`.
 
@@ -188,11 +221,11 @@
              ::app-context context}
         poller-atom (atom nil)
         interval (Duration/ofMillis heartbeat-interval-ms)
-        heartbeat-schedule (chime/chime-at
-                            (chime/periodic-seq (Instant/now) interval)
+        heartbeat-schedule (start-schedule
+                            interval
                             (heartbeat-handler {:ctx ctx :node-id node-id :metadata node-metadata}))
-        coordinator-schedule (chime/chime-at
-                              (chime/periodic-seq (Instant/now) interval)
+        coordinator-schedule (start-schedule
+                              interval
                               (coordinator-handler {:ctx ctx
                                                     :node-id node-id
                                                     :staleness-threshold-ms staleness-threshold-ms
@@ -219,20 +252,29 @@
    Shutdown order:
    1. Stop heartbeating — coordinator will detect staleness and reassign
    2. Stop coordinator loop — no more assignment cycles from this node
-   3. Drain in-flight work — let the tenant poller finish current batch
-   4. Emit departure event — explicit signal for immediate reassignment"
+   3. Wait for a heartbeat or assignment cycle that is already running. It
+      uses the event store and cache, and may start the tenant poller.
+   4. Drain in-flight work — let the tenant poller finish current batch
+   5. Emit departure event — explicit signal for immediate reassignment
+
+   Once this returns, nothing uses the event store or cache, so the caller can
+   close them. Throws if a running cycle does not finish in time."
   [{:keys [node-id ctx heartbeat-schedule coordinator-schedule poller-atom]}]
   (u/log ::control-plane-stopping :node-id node-id)
   ;; 1. Stop heartbeating first — signals intent to leave
-  (.close heartbeat-schedule)
+  (close-schedule heartbeat-schedule)
   ;; 2. Stop coordinator loop
-  (.close coordinator-schedule)
-  ;; 3. Drain in-flight work (stop-tenant-poller waits up to 5s for pool)
+  (close-schedule coordinator-schedule)
+  ;; 3. Wait for running cycles
+  (when-not (and (await-schedule heartbeat-schedule)
+                 (await-schedule coordinator-schedule))
+    (throw (ex-info "Control-plane cycle did not finish" {:node-id node-id})))
+  ;; 4. Drain in-flight work (stop-tenant-poller waits up to 5s for pool)
   (when-let [poller @poller-atom]
     (u/log ::draining-in-flight-work :node-id node-id)
     (tp/stop-tenant-poller poller)
     (reset! poller-atom nil)
     (u/log ::drain-complete :node-id node-id))
-  ;; 4. Emit departure — triggers immediate reassignment by coordinator
+  ;; 5. Emit departure — triggers immediate reassignment by coordinator
   (emit-node-departed! ctx node-id)
   (u/log ::control-plane-stopped :node-id node-id))

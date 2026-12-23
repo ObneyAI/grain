@@ -1,6 +1,13 @@
 {:paths ["src" "resources"]
  :deps {org.lmdbjava/lmdbjava {:mvn/version "0.9.2"}
         org.lmdbjava/lmdbjava-native-osx-x86_64 {:mvn/version "0.9.29-1"}}
+
+ ;; On Jolt the store calls liblmdb directly (core.jolt), which must be
+ ;; installed: see "Native libraries" in docs/jolt.md.
+ :jolt/native [{:name "lmdb"
+                :darwin ["liblmdb.dylib" "/opt/homebrew/lib/liblmdb.dylib"
+                         "/usr/local/lib/liblmdb.dylib"]
+                :linux ["liblmdb.so.0" "liblmdb.so"]}]
+
  :aliases {:test {:extra-paths ["test"]
                   :extra-deps {}}}}
-

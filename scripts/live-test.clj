@@ -4,13 +4,18 @@
 ;; Parameterized for arbitrary node count. Manages Docker lifecycle.
 ;;
 ;; Usage: clojure -M:dev scripts/live-test.clj
+;; Nodes on Jolt: CP_TEST_RUNTIME=jolt clojure -M:dev scripts/live-test.clj
 ;; Read-model scenarios only: clojure -M:dev scripts/live-test.clj read-models
 
 (require '[nrepl.core :as nrepl])
 (require '[clojure.java.shell :refer [sh]])
 (require '[clojure.string :as str])
 
-(def compose-file "docker-compose.cp-test.yml")
+;; CP_TEST_RUNTIME=jolt runs the nodes on Jolt (Dockerfile.cp-test-jolt).
+(def compose-file
+  (if (= "jolt" (System/getenv "CP_TEST_RUNTIME"))
+    "docker-compose.cp-test-jolt.yml"
+    "docker-compose.cp-test.yml"))
 (def all-ports [7890 7891 7892])
 (def primary-port (first all-ports))
 (def victim-port (last all-ports))
@@ -775,18 +780,26 @@
                             @app/app (java.util.UUID/fromString \"%s\"))"
                          tenant-id)
                  30000)]
-    (doseq [[event-type {:keys [before estimated deleted after receipt?]}] result]
-      (info (str event-type ": " (:count before) " -> " (:count after)
-                 ", deleted " deleted))
+    ;; Judged against the records that existed when compaction committed:
+    ;; processors and periodic triggers keep appending during the scenario.
+    (doseq [[event-type {:keys [before estimated deleted at-compaction after
+                                retained-newest? appended-after receipt?]}] result]
+      (info (str event-type ": " (:count at-compaction) " -> " (:count after)
+                 ", deleted " deleted ", appended after compaction " appended-after))
       (check (str event-type " had multiple live bookkeeping records")
              (> (:count before) (count (:keys before))))
-      (check (str event-type " estimate matched the applied deletion")
-             (= estimated deleted))
+      ;; The estimate runs just before compaction, so a record appended in
+      ;; between can make one more deletion than it counted: allow exactly the
+      ;; records appended since `before` was taken, and no others.
+      (check (str event-type " estimate matched the applied deletion (estimated " estimated
+                  ", appended before compaction " (- (:count at-compaction) (:count before)) ")")
+             (<= estimated deleted (+ estimated (- (:count at-compaction) (:count before)))))
       (check (str event-type " emitted a durable compaction receipt") receipt?)
       (check (str event-type " deleted exactly the non-latest records")
-             (= deleted (- (:count before) (:count after))))
+             (and retained-newest?
+                  (= deleted (- (:count at-compaction) (:count after)))))
       (check (str event-type " retained exactly one record per policy key")
-             (and (= (:keys before) (:keys after))
+             (and (= (:keys at-compaction) (:keys after))
                   (= (:count after) (count (:keys after))))))
 
     ;; The todo processor must continue from its preserved newest checkpoint.

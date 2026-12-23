@@ -1,5 +1,15 @@
 {:paths ["src" "resources"]
  :deps {metosin/malli {:mvn/version "0.16.4"}
         org.roaringbitmap/RoaringBitmap {:mvn/version "1.6.20"}}
+ ;; On Jolt this class comes from jolt_host.jolt, loaded on its first reference.
+ :jolt/provides {ai.obney.grain.read-model-processor-v2.jolt-host
+                 ["org.roaringbitmap.RoaringBitmap"]}
+
+ ;; jolt_host.jolt wraps CRoaring, the C Roaring library, which must be
+ ;; installed: see "Native libraries" in docs/jolt.md.
+ :jolt/native [{:name "roaring"
+                :darwin ["libroaring.dylib" "/opt/homebrew/lib/libroaring.dylib"
+                         "/usr/local/lib/libroaring.dylib"]
+                :linux ["libroaring.so" "/usr/local/lib/libroaring.so"]}]
  :aliases {:test {:extra-paths ["test"]
                   :extra-deps {}}}}
