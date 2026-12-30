@@ -28,6 +28,7 @@ from its last durable checkpoint. See [v3 write contention](event-stores.md#writ
           {:event-store event-store
            :cache cache                          ; LMDB KV store for read model L2
            :node-metadata {:address "node-a:8080"} ; included in heartbeats
+           :thread-pool-size 8                   ; shared by this node’s tenant processors
            :heartbeat-interval-ms 2000
            :staleness-threshold-ms 6000
            :strategy :round-robin}))             ; or a custom (fn [active-nodes tenant-ids leases] ...)
@@ -37,6 +38,26 @@ from its last durable checkpoint. See [v3 write contention](event-stores.md#writ
 ```
 
 Register processors with `defprocessor` before starting the control plane. The control plane discovers them from the global registry and starts polling for assigned tenants automatically.
+
+## Sizing the tenant poller
+
+Set `:thread-pool-size` on `control-plane/start` or directly on
+`start-tenant-poller`. It defaults to **32**. Supply a positive integer up to
+2,147,483,647. Invalid values, including an explicit `nil`, fail at startup.
+
+Each slot covers one batch for one tenant and processor, from checkpoint
+lookup through handler execution and writes. The poller waits for a free slot
+before submitting more work. It visits other eligible pairs before starting a
+new pass. A slow handler occupies its slot until it returns. The tenant
+discovery query runs separately.
+
+For a **20-connection pool** shared with application traffic, start with
+**8 workers** per poller if one poller uses that pool. This leaves room for
+requests, writers and coordination. If processor lag is high while connection
+waits remain low, try 12. Account for any additional pollers and handlers
+that use multiple connections. The worker limit does not reserve connections.
+A smaller limit stretches bursts over more batches. It leaves the number of
+reads triggered by an unrelated event unchanged.
 
 ## Tenant-Aware Routing
 

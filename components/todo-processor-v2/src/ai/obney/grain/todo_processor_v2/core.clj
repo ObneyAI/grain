@@ -9,7 +9,7 @@
             [clojure.core.async :as async]
             [ai.obney.grain.core-async-thread-pool.interface :as thread-pool]
             [clj-uuid :as uuid])
-  (:import [java.util.concurrent ThreadPoolExecutor TimeUnit]))
+  (:import [java.util.concurrent ConcurrentHashMap Executors Semaphore ThreadPoolExecutor TimeUnit]))
 
 ;; ------------------- ;;
 ;; Processor Registry  ;;
@@ -660,6 +660,110 @@
 ;; Coalesced tenant poller           ;;
 ;; --------------------------------- ;;
 
+(defn tenant-poller-thread-pool-size
+  "Resolve and validate the limit before either the node or the poller starts."
+  [{:keys [thread-pool-size] :or {thread-pool-size 32}}]
+  (when-not (and (integer? thread-pool-size) (<= 1 thread-pool-size Integer/MAX_VALUE))
+    (throw (ex-info ":thread-pool-size must be a positive integer up to Integer/MAX_VALUE"
+                    {:thread-pool-size thread-pool-size})))
+  (int thread-pool-size))
+
+(defn- dispatch-pair!
+  "The single producer waits for capacity in scan order, so hot pairs cannot
+   jump ahead of waiting pairs. Bound outstanding batches as well as threads."
+  [^ThreadPoolExecutor pool ^Semaphore slots running ^ConcurrentHashMap in-flight pair task]
+  (loop []
+    (when @running
+      (if (.tryAcquire slots 50 TimeUnit/MILLISECONDS)
+        (let [release! (fn []
+                         (.remove in-flight pair)
+                         (.release slots))]
+          (.put in-flight pair true)
+          (try
+            (.execute pool
+                      ^Runnable
+                      (fn []
+                        (try
+                          (task)
+                          (catch Throwable t
+                            (u/log ::poller-handler-error :exception t))
+                          (finally (release!)))))
+            (catch Throwable t
+              (release!)
+              (throw t))))
+        (recur)))))
+
+(defn- poll-pair!
+  [{:keys [event-store context batch-size watermarks eligible?]}
+   [tid proc-name :as pair] proc-config tenant-wm]
+  (let [wm-entry (get-in @watermarks pair ::uninit)
+        wm (if (identical? ::uninit wm-entry)
+             (let [db-wm (get-last-processed-id event-store tid proc-name)]
+               (swap! watermarks assoc-in pair db-wm)
+               db-wm)
+             wm-entry)
+        read-args (cond-> {:tenant-id tid
+                            :types (set (:topics proc-config))}
+                    wm (assoc :after wm))
+        events (into []
+                 (comp (remove #(= :grain/tx (:event/type %)))
+                       (take batch-size))
+                 (event-store/read event-store read-args))]
+    (if (seq events)
+      (let [batch-result-events (atom [])
+            batch-source-events (atom [])
+            handler-fn (:handler-fn proc-config)
+            flush-batch (fn []
+                          (when (seq @batch-source-events)
+                            (let [append-result (append-batch-with-checkpoint
+                                                 event-store tid proc-name
+                                                 (get-in @watermarks pair)
+                                                 @batch-source-events
+                                                 @batch-result-events)
+                                  last-event-id (:event/id (last @batch-source-events))]
+                              (if (anomaly? append-result)
+                                (swap! watermarks assoc-in pair
+                                       (get-last-processed-id event-store tid proc-name))
+                                (swap! watermarks assoc-in pair last-event-id))
+                              (check-write-result! append-result)
+                              (reset! batch-source-events [])
+                              (reset! batch-result-events []))))]
+        ;; Process events sequentially within this tenant
+        (doseq [event events :while (eligible? tid)]
+          (let [ctx (merge context
+                           {:event event
+                            :handler-fn handler-fn
+                            :event-store event-store
+                            :tenant-id tid})
+                result (or (handler-fn ctx) {})]
+            (when (= ::anom/busy (::anom/category result))
+              (check-write-result! result))
+            (if (or (:result/effect result)
+                    (:result/cas result))
+              (do
+                (flush-batch)
+                (check-write-result!
+                 (process-event (assoc ctx :processor-name proc-name)))
+                (when-let [processed-id (get-last-processed-id
+                                         event-store tid proc-name)]
+                  (swap! watermarks assoc-in pair processed-id)))
+              (do
+                (swap! batch-source-events conj event)
+                (when-let [revents (:result/events result)]
+                  (swap! batch-result-events into revents))))))
+        ;; Batch checkpoint
+        (flush-batch))
+      ;; Fallback read returned nothing. Advance pair_wm
+      ;; to the probed tenant_wm (only forward) so this
+      ;; pair becomes eligible to skip on subsequent ticks.
+      (when-let [tw tenant-wm]
+        (swap! watermarks update-in pair
+               (fn [cur]
+                 (cond
+                   (nil? cur) tw
+                   (uuid/< cur tw) tw
+                   :else cur)))))))
+
 (defn start-tenant-poller
   "Start a single poll loop that services all owned tenants.
    Checks which tenants have new events, reads only those, dispatches
@@ -671,23 +775,27 @@
      :context          - optional app context map merged into each handler's context
      :poll-interval-ms - poll frequency (default 250)
      :batch-size       - max events per tenant per cycle (default 100)
-     :thread-pool-size - handler dispatch pool size (default 32)"
-  [{:keys [event-store tenant-ids context poll-interval-ms batch-size thread-pool-size]
-    :or {poll-interval-ms 250
-         batch-size 100
-         thread-pool-size 32}}]
-  (let [running (atom true)
+     :thread-pool-size - maximum concurrent tenant/processor batches (default 32)"
+  [{:keys [event-store tenant-ids context poll-interval-ms batch-size]
+    :or {poll-interval-ms 250 batch-size 100}
+    :as config}]
+  (let [thread-pool-size (tenant-poller-thread-pool-size config)
+        running (atom true)
+        stopped (promise)
         ;; Local watermarks: {tenant-id -> {proc-name -> last-processed-event-id}}
         watermarks (atom {})
         ;; Track in-flight (tenant, processor) pairs to prevent duplicate dispatch
-        in-flight (java.util.concurrent.ConcurrentHashMap.)
-        ;; Thread pool for handler dispatch
-        pool (java.util.concurrent.Executors/newCachedThreadPool)
+        in-flight (ConcurrentHashMap.)
+        pool (Executors/newFixedThreadPool thread-pool-size)
+        slots (Semaphore. thread-pool-size)
         registry-snapshot (fn [] @processor-registry*)
         ;; Resolve tenant-ids (can be atom or set)
         owned-tenants (fn [] (if (instance? clojure.lang.Atom tenant-ids)
                                @tenant-ids
                                tenant-ids))
+        eligible? (fn [tid] (and @running (contains? (owned-tenants) tid)))
+        poll-context {:event-store event-store :context context :batch-size batch-size
+                      :watermarks watermarks :eligible? eligible?}
         poll-thread
         (Thread.
          (fn []
@@ -711,112 +819,28 @@
                                   (catch Throwable t
                                     (u/log ::tenant-watermark-probe-failed :exception t)
                                     {}))]
-                 ;; Submit each tenant+processor as an independent unit to the pool.
-                 ;; Skip submitting when (a) the pair is caught up to the tenant's
-                 ;; high watermark (no work to do), or (b) a previous task for the
-                 ;; same (tenant, processor) is still running (dedup).
-                 (doseq [tid tids]
-                   (when @running
-                     (doseq [[proc-name proc-config] registry]
-                       (when @running
-                         (let [flight-key [tid proc-name]
-                               wm-entry (get-in @watermarks [tid proc-name] ::uninit)
-                               tenant-wm (get tenant-wms tid)
-                               skip? (and (not (identical? ::uninit wm-entry))
-                                          (some? wm-entry)
-                                          (some? tenant-wm)
-                                          (uuid/= wm-entry tenant-wm))]
-                           (when (and (not skip?)
-                                      (not (.containsKey in-flight flight-key)))
-                             (.put in-flight flight-key true)
-                             (.submit pool
-                               ^Runnable
-                               (fn []
-                                 (try
-                                   (let [wm-entry (get-in @watermarks [tid proc-name] ::uninit)
-                                         wm (if (identical? ::uninit wm-entry)
-                                              (let [db-wm (get-last-processed-id
-                                                           event-store tid proc-name)]
-                                                (swap! watermarks assoc-in
-                                                       [tid proc-name] db-wm)
-                                                db-wm)
-                                              wm-entry)
-                                         read-args (cond-> {:tenant-id tid
-                                                             :types (set (:topics proc-config))}
-                                                     wm (assoc :after wm))
-                                         events (into []
-                                                  (comp (remove #(= :grain/tx (:event/type %)))
-                                                        (take batch-size))
-                                                  (event-store/read event-store read-args))]
-                                     (if (seq events)
-                                       (let [batch-result-events (atom [])
-                                             batch-source-events (atom [])
-                                             handler-fn (:handler-fn proc-config)
-                                             flush-batch (fn []
-                                                           (when (seq @batch-source-events)
-                                                             (let [append-result (append-batch-with-checkpoint
-                                                                                  event-store tid proc-name
-                                                                                  (get-in @watermarks
-                                                                                          [tid proc-name])
-                                                                                  @batch-source-events
-                                                                                  @batch-result-events)
-                                                                   last-event-id (:event/id (last @batch-source-events))]
-                                                               (if (anomaly? append-result)
-                                                                 (swap! watermarks assoc-in
-                                                                        [tid proc-name]
-                                                                        (get-last-processed-id event-store tid proc-name))
-                                                                 (swap! watermarks assoc-in [tid proc-name] last-event-id))
-                                                               (check-write-result! append-result)
-                                                               (reset! batch-source-events [])
-                                                               (reset! batch-result-events []))))]
-                                         ;; Process events sequentially within this tenant
-                                         (doseq [event events]
-                                           (when @running
-                                             (let [ctx (merge context
-                                                              {:event event
-                                                               :handler-fn handler-fn
-                                                               :event-store event-store
-                                                               :tenant-id tid})
-                                                   result (or (handler-fn ctx) {})]
-                                               (when (= ::anom/busy (::anom/category result))
-                                                 (check-write-result! result))
-                                               (if (or (:result/effect result)
-                                                       (:result/cas result))
-                                                 (do
-                                                   (flush-batch)
-                                                   (check-write-result!
-                                                    (process-event (assoc ctx :processor-name proc-name)))
-                                                   (when-let [processed-id (get-last-processed-id
-                                                                            event-store tid proc-name)]
-                                                     (swap! watermarks assoc-in
-                                                            [tid proc-name] processed-id)))
-                                                 (do
-                                                   (swap! batch-source-events conj event)
-                                                   (when-let [revents (:result/events result)]
-                                                     (swap! batch-result-events into revents)))))))
-                                         ;; Batch checkpoint
-                                         (flush-batch))
-                                       ;; Fallback read returned nothing. Advance pair_wm
-                                       ;; to the probed tenant_wm (only forward) so this
-                                       ;; pair becomes eligible to skip on subsequent ticks.
-                                       (when-let [tw tenant-wm]
-                                         (swap! watermarks update-in [tid proc-name]
-                                                (fn [cur]
-                                                  (cond
-                                                    (nil? cur) tw
-                                                    (uuid/< cur tw) tw
-                                                    :else cur))))))
-                                   (catch Throwable t
-                                     (u/log ::poller-handler-error :exception t))
-                                   (finally
-                                     (.remove in-flight flight-key))))))))))))
+                 (doseq [tid tids :while @running
+                         [proc-name proc-config] registry :while @running]
+                   (let [pair [tid proc-name]
+                         wm (get-in @watermarks pair ::uninit)
+                         tenant-wm (get tenant-wms tid)
+                         caught-up? (and (not (identical? ::uninit wm))
+                                         (some? wm) (some? tenant-wm)
+                                         (uuid/= wm tenant-wm))]
+                     (when-not (or caught-up? (.containsKey in-flight pair))
+                       (dispatch-pair! pool slots running in-flight pair
+                         (fn []
+                           ;; Capacity may have been unavailable across a lease change.
+                           (when (eligible? tid)
+                             (poll-pair! poll-context pair proc-config tenant-wm))))))))
                (catch Throwable t
                  (u/log ::tenant-poller-error :exception t)))
-             (Thread/sleep poll-interval-ms))))]
+             (deref stopped poll-interval-ms nil))))]
     (.setDaemon poll-thread true)
     (.setName poll-thread "grain-tenant-poller")
     (.start poll-thread)
     {:running running
+     :stopped stopped
      :thread poll-thread
      :pool pool
      :in-flight in-flight
@@ -824,10 +848,11 @@
 
 (defn stop-tenant-poller
   "Stop the coalesced tenant poller."
-  [{:keys [running thread pool]}]
+  [{:keys [running stopped thread pool]}]
   (let [started-at (System/nanoTime)]
   (when running
     (reset! running false))
+  (when stopped (deliver stopped true))
   (when thread
     (.join thread 5000))
   (when pool

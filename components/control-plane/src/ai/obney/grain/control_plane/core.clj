@@ -143,7 +143,7 @@
                         :context (::app-context ctx)
                         :poll-interval-ms 250
                         :batch-size 100
-                        :thread-pool-size 32})]
+                        :thread-pool-size (::thread-pool-size ctx)})]
           (reset! poller-atom (assoc poller :tenant-ids-atom tenant-ids-atom)))))))
 
 (defn- coordinator-handler
@@ -174,18 +174,21 @@
      :node-metadata        - optional metadata map for this node
      :heartbeat-interval-ms - heartbeat period (default 5000)
      :staleness-threshold-ms - time before a node is considered dead (default 15000)
+     :thread-pool-size     - concurrent tenant/processor batches per node (default 32)
      :strategy             - assignment strategy (default :round-robin)"
   [{:keys [event-store cache context node-id node-metadata
            heartbeat-interval-ms staleness-threshold-ms strategy]
     :or {heartbeat-interval-ms 5000
          staleness-threshold-ms 15000
          strategy :round-robin
-         node-metadata {}}}]
+         node-metadata {}}
+    :as config}]
   (let [node-id (or node-id (uuid/v7))
         ctx {:event-store event-store
              :cache cache
              :tenant-id events/control-plane-tenant-id
-             ::app-context context}
+             ::app-context context
+             ::thread-pool-size (tp/tenant-poller-thread-pool-size config)}
         poller-atom (atom nil)
         interval (Duration/ofMillis heartbeat-interval-ms)
         heartbeat-schedule (chime/chime-at
@@ -227,7 +230,7 @@
   (.close heartbeat-schedule)
   ;; 2. Stop coordinator loop
   (.close coordinator-schedule)
-  ;; 3. Drain in-flight work (stop-tenant-poller waits up to 5s for pool)
+  ;; 3. Drain in-flight work
   (when-let [poller @poller-atom]
     (u/log ::draining-in-flight-work :node-id node-id)
     (tp/stop-tenant-poller poller)

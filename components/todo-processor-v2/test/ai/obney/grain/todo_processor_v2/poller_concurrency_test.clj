@@ -1,0 +1,168 @@
+(ns ai.obney.grain.todo-processor-v2.poller-concurrency-test
+  (:require [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.grain.schema-util.interface :refer [defschemas]]
+            [ai.obney.grain.todo-processor-v2.core :as core]
+            [ai.obney.grain.todo-processor-v2.interface :as tp]
+            [clojure.test :refer [deftest is use-fixtures]])
+  (:import [java.util.concurrent CountDownLatch TimeUnit]))
+
+(defschemas events {:poller/input [:map [:n :int]]})
+
+(def ^:dynamic *store* nil)
+
+(use-fixtures :each
+  (fn [f]
+    (let [registry @tp/processor-registry*]
+      (binding [*store* (es/start {:conn {:type :in-memory}})]
+        (try
+          (reset! tp/processor-registry* {})
+          (f)
+          (finally
+            (reset! tp/processor-registry* registry)
+            (es/stop *store*)))))))
+
+(defn- append! [tid n]
+  (let [result (es/append *store* {:tenant-id tid
+                                   :events [(es/->event {:type :poller/input :body {:n n}})]})]
+    (is (vector? result))
+    (:event/id (first result))))
+
+(defn- register! [processor handler]
+  (tp/register-processor! processor handler {:topics #{:poller/input}}))
+
+(deftest invalid-size-fails-before-polling
+  (doseq [size [0 -1 1.5 "2" nil false 2147483648]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #":thread-pool-size"
+          (tp/stop-tenant-poller
+           (tp/start-tenant-poller {:thread-pool-size size :event-store *store*
+                                    :tenant-ids #{} :poll-interval-ms 1})))
+        (pr-str size))))
+
+;; DomainProcessing.BoundedTenantPolling / TenantsProcessConcurrently
+(deftest more-processors-than-workers
+  (let [tenants (set (repeatedly 2 random-uuid))
+        processors (mapv #(keyword (str "worker-" %)) (range 7))
+        all-pairs (for [t tenants p processors] [t p])
+        saturated (CountDownLatch. 2)
+        third-read (promise)
+        release (promise)
+        active (atom 0)
+        peak (atom 0)
+        seen (atom {})
+        complete (CountDownLatch. (count all-pairs))
+        read-events es/read]
+    (doseq [t tenants n (range 5)] (append! t n))
+    (doseq [p processors]
+      (register! p (fn [{:keys [tenant-id event]}]
+                     (swap! seen update [tenant-id p] (fnil conj []) (:n event))
+                     (when (= 4 (:n event)) (.countDown complete))
+                     {})))
+    (with-redefs [es/read (fn [store args]
+                            (when (> (swap! peak max (swap! active inc)) 2) (deliver third-read true))
+                            (try
+                              (.countDown saturated)
+                              (deref release 5000 nil)
+                              (read-events store args)
+                              (finally (swap! active dec))))]
+      (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids tenants
+                                            :thread-pool-size 2 :batch-size 1 :poll-interval-ms 1})]
+        (try
+          (is (.await saturated 5 TimeUnit/SECONDS))
+          (is (false? (deref third-read 200 false)))
+          (is (= 2 (count (:in-flight poller))) "No backlog behind blocked reads")
+          (deliver release true)
+          (is (.await complete 10 TimeUnit/SECONDS))
+          (finally (deliver release true) (tp/stop-tenant-poller poller)))
+        (is (= 2 @peak))
+        (is (empty? (:in-flight poller)))
+        (is (= (zipmap all-pairs (repeat [0 1 2 3 4])) @seen))))))
+
+;; A single worker must check ownership after waiting, including between events.
+(deftest lease-moves-while-waiting
+  (let [tenants (set (repeatedly 3 random-uuid))
+        [active waiting retained] (seq tenants)
+        owned (atom tenants)
+        started (promise) resume (promise) finished (promise)
+        seen (atom [])]
+    (doseq [tid tenants n [1 2]] (append! tid n))
+    (register! :worker (fn [{:keys [tenant-id event]}]
+                         (deliver started tenant-id)
+                         (deref resume 5000 nil)
+                         (swap! seen conj [tenant-id (:n event)])
+                         (when (and (= retained tenant-id) (= 2 (:n event)))
+                           (deliver finished true))
+                         {}))
+    (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids owned
+                                          :thread-pool-size 1 :poll-interval-ms 1})
+          first-tenant (deref started 5000 nil)]
+      (try
+        (is (= active first-tenant))
+        (reset! owned #{retained})
+        (deliver resume true)
+        (is (deref finished 5000 false))
+        (finally (deliver resume true) (tp/stop-tenant-poller poller)))
+      (is (= [[active 1] [retained 1] [retained 2]] @seen))
+      (is (not (contains? @(:watermarks poller) waiting))))))
+
+;; GracefulPollerStop / Checkpointing.CatchUpCompleteness
+(deftest stop-during-batch-and-resume-concurrent-writes
+  (let [tid (random-uuid)
+        initial (append! tid 0)
+        processors [:first :second :third]
+        started (promise) resume (promise) stopping (promise)
+        seen (atom {})
+        done (CountDownLatch. (count processors))
+        config {:event-store *store* :tenant-ids #{tid} :poll-interval-ms 1
+                :thread-pool-size 1 :batch-size 3}]
+    (append! tid 1)
+    (doseq [p processors]
+      (register! p (fn [{:keys [event]}]
+                     (deliver started p)
+                     (deref resume 10000 nil)
+                     (swap! seen update p (fnil conj []) (:event/id event))
+                     (when (= 99 (:n event)) (.countDown done))
+                     {})))
+    (let [poller (tp/start-tenant-poller config)
+          first-proc (deref started 5000 nil)]
+      (add-watch (:running poller) ::stop (fn [_ _ _ running?]
+                                            (when-not running? (deliver stopping true))))
+      (let [stop (future (tp/stop-tenant-poller poller))]
+        (try
+          (is (deref stopping 5000 false))
+          (is (not (realized? stop)))
+          (finally (deliver resume true) @stop)))
+      (is (.isTerminated (:pool poller)))
+      (is (empty? (:in-flight poller)))
+      (is (= {first-proc [initial]} @seen))
+      (is (= initial (#'core/get-last-processed-id *store* tid first-proc))))
+    (let [poller (tp/start-tenant-poller config)
+          last-id (try
+                    (let [writers (mapv #(future (doseq [n (range % (+ % 10))] (append! tid n))) [2 12])]
+                      (run! deref writers)
+                      (append! tid 99))
+                    (finally
+                      (is (.await done 10 TimeUnit/SECONDS))
+                      (tp/stop-tenant-poller poller)))
+          committed (into [] (map :event/id) (es/read *store* {:tenant-id tid :types #{:poller/input}}))]
+      (is (= 23 (count committed)))
+      (doseq [p processors]
+        (is (= committed (get @seen p)))
+        (is (= last-id (#'core/get-last-processed-id *store* tid p)))))))
+
+(deftest single-worker-shares-capacity-across-backlogged-pairs
+  (let [tid (random-uuid)
+        order (atom [])
+        complete (CountDownLatch. 6)]
+    (doseq [n (range 3)] (append! tid n))
+    (doseq [p [:left :right]]
+      (register! p (fn [{:keys [event]}]
+                     (swap! order conj [p (:n event)])
+                     (.countDown complete)
+                     {})))
+    (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids #{tid}
+                                          :thread-pool-size 1 :batch-size 1 :poll-interval-ms 10})]
+      (try
+        (is (.await complete 5 TimeUnit/SECONDS))
+        (finally (tp/stop-tenant-poller poller)))
+      (is (= #{[:left 0] [:right 0]} (set (take 2 @order)))
+          "Both pairs get a first turn before either takes a second batch"))))

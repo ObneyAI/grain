@@ -52,7 +52,7 @@
 --     lease-ownership check; control-plane.allium owns assignment)
 --   - delivery transport: pubsub vs. direct polling vs. coalesced poller are
 --     interchangeable mechanisms behind the same processing guarantees
---   - threads, thread pools, poll intervals, batch sizes as tuning knobs,
+--   - thread management, poll intervals, batch sizes as tuning knobs,
 --     in-flight dispatch bookkeeping
 --   - serialization, wire formats, storage backends and logging details
 --   - the defprocessor macro (a registration convenience over the registry)
@@ -433,6 +433,8 @@ enum CheckpointKind { single | batch_range | initial }
 ------------------------------------------------------------
 
 config {
+    -- Shared limit across all tenants and processors of one coalesced poller.
+    thread_pool_size: Integer = 32
     -- Whether an event whose handler fails (returns nil/anomaly or throws) is
     -- recorded as processed (skipped) so it does not block the stream, or left
     -- unprocessed so it is retried on the next pass. Default false: a failing
@@ -698,8 +700,7 @@ rule CatchUp {
         -- closed, never starve); (2) it seeds a newly-owned tenant's watermark from
         -- existing checkpoints exactly once before reading, so a tenant added to a
         -- running poller's owned set does not reread and reprocess its checkpointed
-        -- history. A blocking handler on one tenant runs on its own and does not
-        -- delay other tenants' processing.
+        -- history. A blocked handler occupies one slot until it returns.
 }
 
 ------------------------------------------------------------
@@ -798,10 +799,22 @@ surface DomainProcessing {
         -- the store's compare-and-swap on checkpoints, at most one node advances a
         -- tenant's watermark at a time even during a brief ownership overlap.
 
+    @guarantee BoundedTenantPolling
+        -- The coalesced poller rejects a thread_pool_size outside the integer
+        -- range 1 through 2147483647 before starting. At most thread_pool_size
+        -- pairs run concurrently, including checkpoint and event reads, handling
+        -- and writes. The shared tenant discovery probe is separate. A pair has
+        -- at most one outstanding batch, even across repeated polls.
+
     @guarantee TenantsProcessConcurrently
-        -- A slow or blocking handler on one tenant does not starve other tenants:
-        -- tenants are serviced independently, so high tenant counts with blocking
-        -- handlers still make progress across all of them.
+        -- As slots become available, every eligible pair gets a turn, even
+        -- under sustained writes. A blocked handler leaves other slots usable.
+        -- Work waiting for capacity must still be owned when it starts.
+
+    @guarantee GracefulPollerStop
+        -- Stop prevents waiting pairs from starting reads or handlers and lets
+        -- active work finish checkpointing the processed prefix. Restart resumes
+        -- from durable checkpoints, including any unfinished batches.
 }
 
 ------------------------------------------------------------

@@ -12,6 +12,7 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.schema-util.interface :refer [defschemas]]
+            [chime.core :as chime]
             [clj-uuid :as uuid]
             [clojure.java.io :as io]))
 
@@ -307,7 +308,7 @@
 
 (defschemas pt-cas3-schemas
   {:test/billing-trigger [:map [:period :string]]
-   :test/billing-done [:map [:period :string]]})
+   ::billing-done [:map [:period :string]]})
 
 (deftest pt-cas3-periodic-trigger-deduplication
   (testing "PT-CAS3: Two instances both run periodic trigger, CAS deduplicates, processor runs once"
@@ -327,7 +328,7 @@
               {:topics [:test/billing-trigger]
                :handler-fn (fn [{:keys [event]}]
                              {:result/events
-                              [(es/->event {:type :test/billing-done
+                              [(es/->event {:type ::billing-done
                                             :body {:period (:period event)}})]})})
             ;; Create tenants
             (es/append store {:tenant-id tenant-1
@@ -386,7 +387,7 @@
                                                         (into [] existing))))}})))
                 ;; Wait until both tenants show 3 billing-done events each
                 (let [done-count (fn [tid]
-                                   (count (filter #(= :test/billing-done (:event/type %))
+                                   (count (filter #(= ::billing-done (:event/type %))
                                                   (into []
                                                         (remove #(= :grain/tx (:event/type %)))
                                                         (es/read store {:tenant-id tid})))))]
@@ -399,7 +400,7 @@
                               (remove #(= :grain/tx (:event/type %)))
                               (es/read store {:tenant-id tid}))
                         triggers (filter #(= :test/billing-trigger (:event/type %)) all)
-                        results (filter #(= :test/billing-done (:event/type %)) all)]
+                        results (filter #(= ::billing-done (:event/type %)) all)]
                     (is (= 3 (count triggers))
                         (str "Tenant should have 3 triggers, got " (count triggers)))
                     (is (= 3 (count results))
@@ -415,3 +416,25 @@
           (es/stop store)
           (delete-dir-recursively dir-a)
           (delete-dir-recursively dir-b))))))
+
+;; NodeProcessing.PollerConcurrency
+(deftest poller-size-validated-before-node-start
+  (with-redefs [chime/chime-at (fn [& _] (throw (AssertionError. "Scheduled before validation")))
+                cp/emit-heartbeat! (fn [& _] (throw (AssertionError. "Announced before validation")))]
+    (doseq [size [nil 0 -1 1.5 "4" 2147483648]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #":thread-pool-size"
+            (cp/start {:thread-pool-size size}))))))
+
+(deftest poller-size-on-first-assignment
+  (doseq [[opts expected] [[{} 32] [{:thread-pool-size 3} 3]]]
+    (let [store (es/start {:conn {:type :in-memory}})
+          instance (harness/make-instance store (uuid/v4))
+          tid (uuid/v4)]
+      (try
+        (es/append store {:tenant-id tid :events [(es/->event {:type :test/lifecycle-event :body {}})]})
+        (let [node (cp/start (merge instance {:heartbeat-interval-ms 100} opts))]
+          (try
+            (is (harness/wait-for #(some? @(:poller-atom node))))
+            (is (= expected (.getMaximumPoolSize (:pool @(:poller-atom node)))))
+            (finally (cp/stop node))))
+        (finally (harness/stop-instance instance) (es/stop store))))))

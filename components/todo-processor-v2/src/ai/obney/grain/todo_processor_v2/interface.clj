@@ -103,7 +103,11 @@
   [polling-processor]
   (core/stop-polling polling-processor))
 
+(def tenant-poller-thread-pool-size core/tenant-poller-thread-pool-size)
+
 (defn start-tenant-poller
+  "Start one poller. :thread-pool-size limits concurrent tenant/processor
+   batches across the poller (positive integer, default 32)."
   [config]
   (core/start-tenant-poller config))
 

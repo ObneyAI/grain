@@ -16,7 +16,10 @@
 (def ->lease-acquired events/->lease-acquired)
 (def ->lease-released events/->lease-released)
 
-(defn start [config]
+(defn start
+  "Start a node. :thread-pool-size limits concurrent tenant/processor
+   batches on this node (positive integer, default 32)."
+  [config]
   (core/start config))
 
 (defn stop [control-plane]
