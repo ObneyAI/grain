@@ -57,18 +57,16 @@ borrowers or queued SQLite writes reduce the limit. As pressure clears,
 waiting work can regain one slot at a time. Active batches finish normally.
 Foreground requests bypass the controller and can still compete for connections.
 
-Use `:thread-pool-size` on `control-plane/start` or `start-tenant-poller` to
-set a per-poller ceiling (default **32**). The shared limit still applies.
-Without a supplied controller, each poller defaults to the JVM processor count
-plus two, capped at 32. An explicit value then sets a fixed limit.
-Supply a positive integer up to 2,147,483,647. Invalid values, including an
-explicit `nil`, fail at startup.
+Each poller sizes its worker pool automatically from the controller's
+capacity or, without a controller, the JVM processor count plus two. Either
+way, the poller uses at most 32 workers. The controller can admit fewer
+batches as demand changes. The legacy `:thread-pool-size` key has no effect.
 
-Both entry points accept `:batch-size`, a positive integer that defaults to
-**100**. When a tenant has a backlog, increasing it lets a processor commit
-more consecutive pure inputs with one checkpoint. Larger batches use more
-memory and can delay other tenants. Effects and conditional writes still
-checkpoint individually.
+`control-plane/start` and `start-tenant-poller` accept `:batch-size`, a positive
+integer that defaults to **100**. Increasing it lets a processor commit more
+consecutive pure inputs with one checkpoint. Larger batches use more memory
+and can delay other tenants. Effects and conditional writes still checkpoint
+individually.
 
 Each slot covers one batch for one tenant and processor, from checkpoint
 lookup through handler execution and writes. The poller waits for a free slot
@@ -76,10 +74,8 @@ before submitting more work. It visits other eligible pairs before starting a
 new pass. A slow handler occupies its slot until it returns. The tenant
 discovery query runs separately.
 
-Start with one shared controller and the default ceiling. Watch connection
-waits, write latency and processor lag together. Lower the ceiling if handlers borrow multiple
-connections or foreground requests need more headroom. The controller
-does not reserve connections or coordinate across processes.
+Watch connection waits, write latency and processor lag together. The
+controller does not reserve connections or coordinate across processes.
 
 The poller spreads work across tenants in groups up to the worker limit.
 Processors at the same position in a tenant share a bounded read across their

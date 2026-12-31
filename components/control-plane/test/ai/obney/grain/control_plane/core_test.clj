@@ -419,22 +419,18 @@
           (delete-dir-recursively dir-b))))))
 
 ;; NodeProcessing.PollerConcurrency
-(deftest poller-size-validated-before-node-start
+(deftest poller-config-validated-before-node-start
   (with-redefs [chime/chime-at (fn [& _] (throw (AssertionError. "Scheduled before validation")))
                 cp/emit-heartbeat! (fn [& _] (throw (AssertionError. "Announced before validation")))]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #":concurrency-controller"
           (cp/start {:concurrency-controller {}})))
-    (doseq [size [nil 0 -1 1.5 "4" 2147483648]]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #":thread-pool-size"
-            (cp/start {:thread-pool-size size}))))
     (doseq [size [nil 0 -1 1.5 "4"]]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #":batch-size"
             (cp/start {:batch-size size}))))))
 
-(deftest poller-size-on-first-assignment
+(deftest automatic-poller-sizing-on-first-assignment
   (doseq [[opts expected] [[{} (min 32 (+ 2 (.availableProcessors (Runtime/getRuntime))))]
-                           [{:thread-pool-size 3} 3]
-                           [{:concurrency-controller (acc/controller 1 (constantly :hold))} 32]]]
+                           [{:concurrency-controller (acc/controller 1 (constantly :hold))} 1]]]
     (let [store (es/start {:conn {:type :in-memory}})
           instance (harness/make-instance store (uuid/v4))
           tid (uuid/v4)]
@@ -444,12 +440,14 @@
         (let [start tp/start-tenant-poller
               received (promise)]
           (with-redefs [tp/start-tenant-poller (fn [config]
-                                                (deliver received (:concurrency-controller config))
+                                                (deliver received config)
                                                 (start config))]
-            (let [node (cp/start (merge instance {:heartbeat-interval-ms 100} opts))]
+            (let [node (cp/start (merge instance {:heartbeat-interval-ms 100 :thread-pool-size 99} opts))]
               (try
                 (is (harness/wait-for #(some? @(:poller-atom node))))
-                (is (identical? (:concurrency-controller opts) (deref received 1000 :missing)))
+                (let [config (deref received 1000 {})]
+                  (is (not (contains? config :thread-pool-size)))
+                  (is (identical? (:concurrency-controller opts) (:concurrency-controller config))))
                 (is (= expected (.getMaximumPoolSize (:pool @(:poller-atom node)))))
                 (finally (cp/stop node))))))
         (finally (harness/stop-instance instance) (es/stop store))))))

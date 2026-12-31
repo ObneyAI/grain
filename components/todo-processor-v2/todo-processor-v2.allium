@@ -436,8 +436,6 @@ enum CheckpointKind { single | batch_range | initial }
 ------------------------------------------------------------
 
 config {
-    -- Shared limit across all tenants and processors of one coalesced poller.
-    thread_pool_size: Integer = 32
     -- Whether an event whose handler fails (returns nil/anomaly or throws) is
     -- recorded as processed (skipped) so it does not block the stream, or left
     -- unprocessed so it is retried on the next pass. Default false: a failing
@@ -803,21 +801,17 @@ surface DomainProcessing {
         -- tenant's watermark at a time even during a brief ownership overlap.
 
     @guarantee BoundedTenantPolling
-        -- The coalesced poller rejects a thread_pool_size outside the integer
-        -- range 1 through 2147483647 before starting. At most thread_pool_size
-        -- pairs run concurrently, including checkpoint and event reads, handling
-        -- and writes. The shared tenant discovery probe is separate. A pair has
-        -- at most one outstanding batch, even across repeated polls.
+        -- Derive the worker bound from the supplied controller's capacity
+        -- or, without one, available processors plus two. Cap either at 32.
+        -- A legacy worker setting has no effect. The bound covers checkpoint
+        -- and event reads, handling and writes. The shared tenant discovery
+        -- probe is separate. A pair has at most one outstanding batch.
 
     @guarantee AdaptiveTenantPolling
-        -- Only an explicitly supplied controller governs a poller. Reject
-        -- invalid controllers before startup. Pollers sharing an application
-        -- controller must obtain its permission before dispatch and respect
-        -- their own thread_pool_size ceiling. Release both on completion,
-        -- failure or rejected submission.
-        -- Recheck ownership and shutdown after waiting. Without a controller
-        -- use available processors plus two up to the default ceiling, unless
-        -- the caller explicitly sets a worker limit.
+        -- Reject invalid controllers before startup. With an application
+        -- controller, obtain its permission and a local slot before dispatch.
+        -- Release both on completion, failure or rejected submission.
+        -- Recheck ownership and shutdown after waiting.
 
     @guarantee SharedSubscriptionReads
         -- After initialization, processors at the same position in one tenant

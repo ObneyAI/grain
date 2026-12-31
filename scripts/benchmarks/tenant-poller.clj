@@ -52,8 +52,9 @@
                           (empty? (:in-flight poller))))]
     (doseq [p processors] (tp/register-processor! p (constantly {}) {:topics #{:bench/input}}))
     (let [poller (tp/start-tenant-poller {:event-store store :tenant-ids #{tid}
-                                          :thread-pool-size size :poll-interval-ms 100})]
+                                          :poll-interval-ms 100})]
       (try
+        (assert (= size (.getMaximumPoolSize (:pool poller))))
         (await! #(caught-up? poller (es/head store tid)))
         (with-redefs [es/read (fn [s args]
                                 (deliver first-read (now))
@@ -84,7 +85,7 @@
         lag (atom [])
         config {:event-store store :concurrency-controller controller
                 :tenant-ids (set tenants) :poll-interval-ms 25
-                :batch-size 10 :thread-pool-size size}
+                :batch-size 10}
         pool (get-in store [:state :ai.obney.grain.event-store-postgres-v3.core/connection-pool])
         bean (.getHikariPoolMXBean pool)
         waiting (atom 0)
@@ -102,6 +103,7 @@
                       (swap! waiting max (.getThreadsAwaitingConnection bean))
                       (Thread/sleep 1)))]
       (try
+        (assert (= (or (:capacity controller) size) (.getMaximumPoolSize (:pool @poller))))
         (let [start (now)
               halfway (promise)
               writers (mapv (fn [tid]
@@ -137,8 +139,11 @@
           @sampler
           (when @(:running @poller) (stop! @poller)))))))
 
-(defn sweep! [run!]
-  (let [sizes [4 8 12 16 32]]
+;; Simulate machine limits in this benchmark JVM only. Production callers
+;; never need a worker-count option to run either polling mode.
+(defn sweep! [trial!]
+  (let [sizes [4 8 12 16 32]
+        run! (fn [size] (with-redefs [acc/initial-limit (constantly size)] (trial! size)))]
     (println :warmup)
     (run! 12)
     (doseq [order [sizes (reverse sizes) sizes]]
@@ -155,6 +160,7 @@
                                   :maximum-pool-size 20 :minimum-idle 20}})
           controller (acc/from-source (es/pressure-source store))]
       (try
-        (sweep! #(mixed! store controller %))
+        (sweep! #(mixed! store nil %))
+        (mixed! store controller :adaptive)
         (finally (es/stop store)))))
   (finally (shutdown-agents)))

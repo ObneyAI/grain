@@ -143,8 +143,7 @@
                         :context (::app-context ctx)
                         :poll-interval-ms 250
                         :batch-size (::batch-size ctx)
-                        :concurrency-controller (::concurrency-controller ctx)
-                        :thread-pool-size (::thread-pool-size ctx)})]
+                        :concurrency-controller (::concurrency-controller ctx)})]
           (reset! poller-atom (assoc poller :tenant-ids-atom tenant-ids-atom)))))))
 
 (defn- coordinator-handler
@@ -176,17 +175,15 @@
      :heartbeat-interval-ms - heartbeat period (default 5000)
      :staleness-threshold-ms - time before a node is considered dead (default 15000)
      :concurrency-controller - optional application-owned controller
-     :thread-pool-size     - local ceiling (default 32, capped at CPUs + 2 without a controller)
      :batch-size           - inputs per tenant/processor turn (default 100)
      :strategy             - assignment strategy (default :round-robin)"
   [{:keys [event-store cache context node-id node-metadata
-           heartbeat-interval-ms staleness-threshold-ms strategy batch-size]
+           heartbeat-interval-ms staleness-threshold-ms strategy batch-size concurrency-controller]
     :or {batch-size 100
          heartbeat-interval-ms 5000
          staleness-threshold-ms 15000
          strategy :round-robin
-         node-metadata {}}
-    :as config}]
+         node-metadata {}}}]
   (when-not (pos-int? batch-size)
     (throw (ex-info ":batch-size must be a positive integer" {:batch-size batch-size})))
   (let [node-id (or node-id (uuid/v7))
@@ -195,8 +192,7 @@
              :tenant-id events/control-plane-tenant-id
              ::app-context context
              ::batch-size batch-size
-             ::concurrency-controller (:concurrency-controller config)
-             ::thread-pool-size (tp/tenant-poller-thread-pool-size config)}
+             ::concurrency-controller (tp/validate-concurrency-controller concurrency-controller)}
         poller-atom (atom nil)
         interval (Duration/ofMillis heartbeat-interval-ms)
         heartbeat-schedule (chime/chime-at

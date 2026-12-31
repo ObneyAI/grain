@@ -33,13 +33,20 @@
 (defn- register! [processor handler]
   (tp/register-processor! processor handler {:topics #{:poller/input}}))
 
-(deftest invalid-size-fails-before-polling
-  (doseq [size [0 -1 1.5 "2" nil false 2147483648]]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #":thread-pool-size"
-          (tp/stop-tenant-poller
-           (tp/start-tenant-poller {:thread-pool-size size :event-store *store*
-                                    :tenant-ids #{} :poll-interval-ms 1})))
-        (pr-str size))))
+;; DomainProcessing.BoundedTenantPolling / AdaptiveTenantPolling
+(deftest automatic-worker-bound
+  (let [cpu-bound (min 32 (+ 2 (.availableProcessors (Runtime/getRuntime))))]
+    (doseq [[opts expected] [[{} cpu-bound]
+                             [{:thread-pool-size 1} cpu-bound]
+                             [{:concurrency-controller (acc/controller 2 (constantly :hold))
+                               :thread-pool-size 99} 2]
+                             [{:concurrency-controller (acc/controller 100 (constantly :spare))} 32]]]
+      (let [poller (tp/start-tenant-poller (merge {:event-store *store* :tenant-ids #{}} opts))]
+        (try
+          (is (= expected (.getMaximumPoolSize (:pool poller))))
+          (finally (tp/stop-tenant-poller poller))))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #":concurrency-controller"
+        (tp/start-tenant-poller {:concurrency-controller {} :event-store *store* :tenant-ids #{}}))))
 
 ;; DomainProcessing.BoundedTenantPolling / TenantsProcessConcurrently
 (deftest more-processors-than-workers
@@ -70,7 +77,8 @@
                               (read-events store args)
                               (finally (swap! active dec))))]
       (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids tenants
-                                            :thread-pool-size 2 :batch-size 1 :poll-interval-ms 1})]
+                                            :concurrency-controller (acc/controller 2 (constantly :hold))
+                                            :batch-size 1 :poll-interval-ms 1})]
         (try
           (is (.await saturated 5 TimeUnit/SECONDS))
           (is (= tenants @first-tenants) "Spread the first two slots across tenants")
@@ -99,7 +107,8 @@
                            (deliver finished true))
                          {}))
     (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids owned
-                                          :thread-pool-size 1 :poll-interval-ms 1})
+                                          :concurrency-controller (acc/controller 1 (constantly :hold))
+                                          :poll-interval-ms 1})
           first-tenant (deref started 5000 nil)]
       (try
         (is (= active first-tenant))
@@ -119,7 +128,8 @@
         seen (atom {})
         done (CountDownLatch. (count processors))
         config {:event-store *store* :tenant-ids #{tid} :poll-interval-ms 1
-                :thread-pool-size 1 :batch-size 3}]
+                :concurrency-controller (acc/controller 1 (constantly :hold))
+                :batch-size 3}]
     (append! tid 1)
     (doseq [p processors]
       (register! p (fn [{:keys [event]}]
@@ -166,7 +176,8 @@
                      (.countDown complete)
                      {})))
     (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids #{tid}
-                                          :thread-pool-size 1 :batch-size 1 :poll-interval-ms 10})]
+                                          :concurrency-controller (acc/controller 1 (constantly :hold))
+                                          :batch-size 1 :poll-interval-ms 10})]
       (try
         (is (.await complete 5 TimeUnit/SECONDS))
         (finally (tp/stop-tenant-poller poller)))
@@ -203,7 +214,7 @@
                             (when (= first-head (:after args)) (swap! reads inc))
                             (read-events s args))]
       (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids #{tid}
-                                            :thread-pool-size 3 :poll-interval-ms 2})]
+                                            :poll-interval-ms 2})]
         (try
           (await-position! poller tid 12 first-head)
           (await-position! poller tid 12 (append-noise! tid))
@@ -223,7 +234,7 @@
                                   (.countDown done)
                                   {}) {:topics topics}))
     (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids #{tid}
-                                          :batch-size 2 :thread-pool-size 2 :poll-interval-ms 2})]
+                                          :batch-size 2 :poll-interval-ms 2})]
       (try
         (await-position! poller tid 3 start)
         (es/append *store* {:tenant-id tid

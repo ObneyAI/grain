@@ -103,12 +103,11 @@
   [polling-processor]
   (core/stop-polling polling-processor))
 
-(def tenant-poller-thread-pool-size core/tenant-poller-thread-pool-size)
+(def validate-concurrency-controller core/validate-concurrency-controller)
 
 (defn start-tenant-poller
   "Start one poller. Pass the application's :concurrency-controller to share a
-   resource limit. :thread-pool-size sets a positive local ceiling, defaulting
-   to 32 with a controller or min(32, CPUs + 2) without one."
+   resource limit. The poller sizes its worker pool automatically."
   [config]
   (core/start-tenant-poller config))
 

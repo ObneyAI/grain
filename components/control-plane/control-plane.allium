@@ -116,8 +116,6 @@ enum AssignmentStrategy { round_robin }
 ------------------------------------------------------------
 
 config {
-    -- Shared tenant poller concurrency on this node.
-    thread_pool_size: Integer = 32
     batch_size: Integer = 100
     -- How often a node proves it is alive.
     heartbeat_interval: Duration = 5.seconds
@@ -354,13 +352,11 @@ surface NodeProcessing {
         demands ProcessingHandoff
 
     @guarantee PollerConcurrency
-        -- Node startup rejects thread_pool_size outside the integer range
-        -- 1 through 2147483647 before announcing the node or scheduling work.
-        -- The poller uses this limit from first assignment across lease changes.
-        -- Forward the application's optional concurrency controller unchanged
-        -- from first assignment across lease changes. An invalid controller
-        -- fails before scheduling or announcing the node. The node never
-        -- creates or stops a controller. The worker limit remains a ceiling.
+        -- The node leaves worker sizing to the poller. A legacy worker
+        -- setting has no effect. Forward the optional application controller
+        -- unchanged from first assignment across lease changes. Reject an
+        -- invalid controller before scheduling or announcing the node.
+        -- The node never creates or stops a controller.
 
     @guarantee PollerBatchSize
         -- A positive batch_size bounds inputs per tenant and processor per

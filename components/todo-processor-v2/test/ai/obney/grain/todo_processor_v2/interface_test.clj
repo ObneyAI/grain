@@ -1026,8 +1026,7 @@
                          {:event-store *event-store*
                           :tenant-ids (set tenants)
                           :poll-interval-ms 100
-                          :batch-size 100
-                          :thread-pool-size 4})]
+                          :batch-size 100})]
             (try
               ;; Wait for initial catch-up
               (Thread/sleep 2000)
@@ -1070,8 +1069,7 @@
                          {:event-store *event-store*
                           :tenant-ids (set tenants)
                           :poll-interval-ms 100
-                          :batch-size 100
-                          :thread-pool-size 8})]
+                          :batch-size 100})]
             (try
               (Thread/sleep 10000)
               (is (= (* n-tenants events-per) @processed)
@@ -1098,8 +1096,7 @@
                          {:event-store *event-store*
                           :tenant-ids #{tenant-id}
                           :poll-interval-ms 100
-                          :batch-size 100
-                          :thread-pool-size 2})]
+                          :batch-size 100})]
             (try
               (Thread/sleep 2000)
               (let [proc-uuid (core/processor-name->uuid :test/tw5-proc)
@@ -1181,10 +1178,11 @@
 ;; 15. Bounded concurrency and progress across tenants
 
 (deftest gl1-blocking-handlers-at-scale
-  (testing "GL1: an explicit limit admits 32 workers and one blocked tenant leaves the others usable"
+  (testing "GL1: one blocked tenant leaves the other workers available"
     (let [tenants (set (repeatedly 100 random-uuid))
           blocked (first tenants)
-          started (CountDownLatch. 32)
+          workers (min 32 (+ 2 (.availableProcessors (Runtime/getRuntime))))
+          started (CountDownLatch. workers)
           others (CountDownLatch. (dec (count tenants)))
           resume (promise)
           processed (atom #{})
@@ -1202,13 +1200,12 @@
       (try
         (reset! core/processor-registry*
                 {:test/gl1-proc {:topics [:test/event-1] :handler-fn handler}})
-        (let [poller (core/start-tenant-poller {:event-store *event-store* :tenant-ids tenants
-                                                :thread-pool-size 32})]
+        (let [poller (core/start-tenant-poller {:event-store *event-store* :tenant-ids tenants})]
           (try
             (is (.await started 5 TimeUnit/SECONDS))
             (is (.await others 5 TimeUnit/SECONDS))
             (is (= (disj tenants blocked) @processed))
-            (is (= 32 (.getLargestPoolSize (:pool poller))))
+            (is (= workers (.getLargestPoolSize (:pool poller))))
             (finally
               (deliver resume true)
               (core/stop-tenant-poller poller)))

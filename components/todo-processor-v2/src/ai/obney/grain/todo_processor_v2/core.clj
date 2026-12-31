@@ -661,17 +661,10 @@
 ;; Coalesced tenant poller           ;;
 ;; --------------------------------- ;;
 
-(defn tenant-poller-thread-pool-size
-  "Resolve and validate the limit before either the node or the poller starts."
-  [{:keys [concurrency-controller] :as config}]
-  (when-not (or (nil? concurrency-controller) (acc/controller? concurrency-controller))
+(defn validate-concurrency-controller [controller]
+  (when-not (or (nil? controller) (acc/controller? controller))
     (throw (ex-info ":concurrency-controller must be an adaptive concurrency controller" {})))
-  (let [default (if concurrency-controller 32 (min 32 (acc/initial-limit)))
-        size (get config :thread-pool-size default)]
-    (when-not (and (integer? size) (<= 1 size Integer/MAX_VALUE))
-      (throw (ex-info ":thread-pool-size must be a positive integer up to Integer/MAX_VALUE"
-                      {:thread-pool-size size})))
-    (int size)))
+  controller)
 
 (defn- acquire-slot! [^Semaphore slots controller running]
   (loop []
@@ -828,21 +821,19 @@
      :context          - optional app context map merged into each handler's context
      :poll-interval-ms - poll frequency (default 250)
      :batch-size       - max events per tenant per cycle (default 100)
-     :concurrency-controller - optional application-owned controller
-     :thread-pool-size - local ceiling (default 32, capped at CPUs + 2 without a controller)"
-  [{:keys [event-store tenant-ids context poll-interval-ms batch-size]
-    :or {poll-interval-ms 250 batch-size 100}
-    :as config}]
-  (let [thread-pool-size (tenant-poller-thread-pool-size config)
+     :concurrency-controller - optional application-owned controller"
+  [{:keys [event-store tenant-ids context poll-interval-ms batch-size concurrency-controller]
+    :or {poll-interval-ms 250 batch-size 100}}]
+  (let [controller (validate-concurrency-controller concurrency-controller)
+        workers (min 32 (or (:capacity controller) (acc/initial-limit)))
         running (atom true)
         stopped (promise)
         ;; Local watermarks: {tenant-id -> {proc-name -> last-processed-event-id}}
         watermarks (atom {})
         ;; Track in-flight (tenant, processor) pairs to prevent duplicate dispatch
         in-flight (ConcurrentHashMap.)
-        pool (Executors/newFixedThreadPool thread-pool-size)
-        slots (Semaphore. thread-pool-size)
-        controller (:concurrency-controller config)
+        pool (Executors/newFixedThreadPool workers)
+        slots (Semaphore. workers)
         registry-snapshot (fn [] @processor-registry*)
         ;; Resolve tenant-ids (can be atom or set)
         owned-tenants (fn [] (if (instance? clojure.lang.Atom tenant-ids)
@@ -856,7 +847,7 @@
          (fn []
            (u/log ::tenant-poller-started :tenant-count (count (owned-tenants))
                   :poll-interval-ms poll-interval-ms :batch-size batch-size
-                  :thread-pool-size thread-pool-size)
+                  :thread-pool-size workers)
            (while @running
              (try
                (let [tids (owned-tenants)
@@ -876,7 +867,7 @@
                                     {}))]
                  ;; Spread concurrent appends across tenants without making
                  ;; later processors wait for a pass over every tenant.
-                 (doseq [group (partition-all thread-pool-size tids) :while @running
+                 (doseq [group (partition-all workers tids) :while @running
                          :let [pages (shared-pages poll-context group registry tenant-wms)]
                          [proc-name proc-config] registry :while @running
                          tid group :while @running]
