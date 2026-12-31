@@ -106,9 +106,9 @@
 (def tenant-poller-thread-pool-size core/tenant-poller-thread-pool-size)
 
 (defn start-tenant-poller
-  "Start one poller. :thread-pool-size limits concurrent tenant/processor
-   batches (positive integer, default ceiling 32). A shared controller can
-   lower concurrency. Unmetered stores default to at most CPU count plus two."
+  "Start one poller. Pass the application's :concurrency-controller to share a
+   resource limit. :thread-pool-size sets a positive local ceiling, defaulting
+   to 32 with a controller or min(32, CPUs + 2) without one."
   [config]
   (core/start-tenant-poller config))
 

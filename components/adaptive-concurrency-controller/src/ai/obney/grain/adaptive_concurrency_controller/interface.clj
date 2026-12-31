@@ -4,6 +4,11 @@
 (defn initial-limit []
   (+ 2 (.availableProcessors (Runtime/getRuntime))))
 
+(defrecord Controller [capacity observe waiters state])
+
+(defn controller? [x]
+  (instance? Controller x))
+
 (defn controller
   "Create once per resource and share across its background consumers.
    observe must be non-blocking. Return :busy to back off, :spare to allow
@@ -11,11 +16,9 @@
   [capacity observe]
   (when-not (pos-int? capacity)
     (throw (IllegalArgumentException. "Capacity must be a positive integer")))
-  {:capacity capacity
-   :observe observe
-   :waiters (ArrayDeque.)
-   :state (volatile! {:active 0 :limit (min capacity (initial-limit))
-                      :healthy-since (System/nanoTime)})})
+  (->Controller capacity observe (ArrayDeque.)
+                (volatile! {:active 0 :limit (min capacity (initial-limit))
+                            :healthy-since (System/nanoTime)})))
 
 (defn limit [{:keys [state]}]
   (:limit @state))
@@ -73,3 +76,13 @@
     (or (pos? waiting) (not (pos? free))) :busy
     (= 1 free) :hold
     :else :spare))
+
+(defn from-source
+  "Build one controller from live resource measurements. Returns nil if the
+   resource does not expose measurements."
+  [{:keys [capacity sample] :as source}]
+  (when source
+    (when-not (ifn? sample)
+      (throw (IllegalArgumentException. "A pressure source requires a sample function")))
+    (controller capacity #(let [{:keys [free waiting]} (sample)]
+                            (pressure free waiting)))))

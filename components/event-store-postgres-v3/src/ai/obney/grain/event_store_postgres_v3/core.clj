@@ -1,7 +1,6 @@
 (ns ai.obney.grain.event-store-postgres-v3.core
   (:refer-clojure :exclude [read])
-  (:require [ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
-            [ai.obney.grain.event-store-v3.interface.protocol :as p :refer [EventStore start-event-store]]
+  (:require [ai.obney.grain.event-store-v3.interface.protocol :as p :refer [EventStore start-event-store]]
             [ai.obney.grain.event-store-v3.interface.compaction :as compaction]
             [ai.obney.grain.event-store-v3.interface.backend :refer [prepare-append single-tag-union]]
             [ai.obney.grain.time.interface :as time]
@@ -667,20 +666,11 @@
   EventStore
 
   (start [this]
-    (let [system (start config)
-          ^com.zaxxer.hikari.HikariDataSource pool (::connection-pool system)]
-      (cond-> (assoc this :state system)
-        (instance? com.zaxxer.hikari.HikariDataSource pool)
-        (assoc ::acc/controller
-               (let [size (.getMaximumPoolSize pool)
-                     bean (.getHikariPoolMXBean pool)]
-                 (acc/controller size
-                   #(acc/pressure (- size (.getActiveConnections bean))
-                                  (.getThreadsAwaitingConnection bean))))))))
+    (assoc this :state (start config)))
 
   (stop [this]
     (stop (:state this))
-    (dissoc this :state ::acc/controller))
+    (dissoc this :state))
 
   (tenants [this]
     (tenants this))
@@ -696,6 +686,16 @@
   (compact! [this request] (compact-events! this request)))
 
 (extend-type PostgresEventStore
+  p/PressureSource
+  (pressure-source [this]
+    (let [^com.zaxxer.hikari.HikariDataSource pool (get-in this [:state ::connection-pool])]
+      (when (instance? com.zaxxer.hikari.HikariDataSource pool)
+        (let [size (.getMaximumPoolSize pool)
+              bean (.getHikariPoolMXBean pool)]
+          {:capacity size
+           :sample (fn [] {:free (- size (.getActiveConnections bean))
+                           :waiting (.getThreadsAwaitingConnection bean)})}))))
+
   p/EventStoreHead
   (head [this tenant-id]
     (committed-last-event-id (get-in this [:state ::connection-pool]) tenant-id)))

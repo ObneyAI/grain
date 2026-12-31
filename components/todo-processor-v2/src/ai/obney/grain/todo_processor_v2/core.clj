@@ -663,8 +663,10 @@
 
 (defn tenant-poller-thread-pool-size
   "Resolve and validate the limit before either the node or the poller starts."
-  [{:keys [event-store] :as config}]
-  (let [default (if (::acc/controller event-store) 32 (min 32 (acc/initial-limit)))
+  [{:keys [concurrency-controller] :as config}]
+  (when-not (or (nil? concurrency-controller) (acc/controller? concurrency-controller))
+    (throw (ex-info ":concurrency-controller must be an adaptive concurrency controller" {})))
+  (let [default (if concurrency-controller 32 (min 32 (acc/initial-limit)))
         size (get config :thread-pool-size default)]
     (when-not (and (integer? size) (<= 1 size Integer/MAX_VALUE))
       (throw (ex-info ":thread-pool-size must be a positive integer up to Integer/MAX_VALUE"
@@ -826,7 +828,8 @@
      :context          - optional app context map merged into each handler's context
      :poll-interval-ms - poll frequency (default 250)
      :batch-size       - max events per tenant per cycle (default 100)
-     :thread-pool-size - per-poller ceiling (default 32, subject to resource capacity)"
+     :concurrency-controller - optional application-owned controller
+     :thread-pool-size - local ceiling (default 32, capped at CPUs + 2 without a controller)"
   [{:keys [event-store tenant-ids context poll-interval-ms batch-size]
     :or {poll-interval-ms 250 batch-size 100}
     :as config}]
@@ -839,7 +842,7 @@
         in-flight (ConcurrentHashMap.)
         pool (Executors/newFixedThreadPool thread-pool-size)
         slots (Semaphore. thread-pool-size)
-        controller (::acc/controller event-store)
+        controller (:concurrency-controller config)
         registry-snapshot (fn [] @processor-registry*)
         ;; Resolve tenant-ids (can be atom or set)
         owned-tenants (fn [] (if (instance? clojure.lang.Atom tenant-ids)

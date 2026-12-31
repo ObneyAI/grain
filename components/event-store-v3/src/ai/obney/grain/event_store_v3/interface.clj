@@ -1,6 +1,7 @@
 (ns ai.obney.grain.event-store-v3.interface
   (:refer-clojure :exclude [read])
-  (:require [ai.obney.grain.event-store-v3.interface.schemas]
+  (:require [ai.obney.grain.event-store-v3.interface.protocol :as p]
+            [ai.obney.grain.event-store-v3.interface.schemas]
             [ai.obney.grain.event-store-v3.interface.event-definition :as definitions]
             [ai.obney.grain.event-store-v3.core :as core]
             [ai.obney.grain.event-store-v3.core.in-memory]))
@@ -47,3 +48,10 @@
 (defn read
   [event-store args]
   (core/read event-store args))
+
+(defn pressure-source
+  "Return {:capacity n :sample f} or nil when unavailable. Calling f reports
+   {:free n :waiting n} without borrowing a connection."
+  [store]
+  (when (satisfies? p/PressureSource store)
+    (p/pressure-source store)))

@@ -1,6 +1,7 @@
 (ns ai.obney.grain.control-plane.core-test
   "Tests for the control plane start/stop lifecycle with periodic loops and reactor."
   (:require [clojure.test :refer :all]
+            [ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.control-plane.core :as cp]
             [ai.obney.grain.control-plane.events :as events]
@@ -421,6 +422,8 @@
 (deftest poller-size-validated-before-node-start
   (with-redefs [chime/chime-at (fn [& _] (throw (AssertionError. "Scheduled before validation")))
                 cp/emit-heartbeat! (fn [& _] (throw (AssertionError. "Announced before validation")))]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #":concurrency-controller"
+          (cp/start {:concurrency-controller {}})))
     (doseq [size [nil 0 -1 1.5 "4" 2147483648]]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #":thread-pool-size"
             (cp/start {:thread-pool-size size}))))
@@ -430,17 +433,25 @@
 
 (deftest poller-size-on-first-assignment
   (doseq [[opts expected] [[{} (min 32 (+ 2 (.availableProcessors (Runtime/getRuntime))))]
-                           [{:thread-pool-size 3} 3]]]
+                           [{:thread-pool-size 3} 3]
+                           [{:concurrency-controller (acc/controller 1 (constantly :hold))} 32]]]
     (let [store (es/start {:conn {:type :in-memory}})
           instance (harness/make-instance store (uuid/v4))
           tid (uuid/v4)]
       (try
         (es/append store {:tenant-id tid :events [(es/->event {:type :test/lifecycle-event :body {}})]})
-        (let [node (cp/start (merge instance {:heartbeat-interval-ms 100} opts))]
-          (try
-            (is (harness/wait-for #(some? @(:poller-atom node))))
-            (is (= expected (.getMaximumPoolSize (:pool @(:poller-atom node)))))
-            (finally (cp/stop node))))
+        (is (nil? (es/pressure-source store)))
+        (let [start tp/start-tenant-poller
+              received (promise)]
+          (with-redefs [tp/start-tenant-poller (fn [config]
+                                                (deliver received (:concurrency-controller config))
+                                                (start config))]
+            (let [node (cp/start (merge instance {:heartbeat-interval-ms 100} opts))]
+              (try
+                (is (harness/wait-for #(some? @(:poller-atom node))))
+                (is (identical? (:concurrency-controller opts) (deref received 1000 :missing)))
+                (is (= expected (.getMaximumPoolSize (:pool @(:poller-atom node)))))
+                (finally (cp/stop node))))))
         (finally (harness/stop-instance instance) (es/stop store))))))
 
 ;; NodeProcessing.PollerBatchSize / Checkpointing.BatchCheckpointCompleteness

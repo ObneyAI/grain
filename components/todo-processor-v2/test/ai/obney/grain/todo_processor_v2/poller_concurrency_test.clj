@@ -257,11 +257,11 @@
 ;; DomainProcessing.AdaptiveTenantPolling
 (deftest pollers-share-a-resource-and-can-stop-independently
   (let [c (acc/controller 1 (constantly :spare))
-        store (assoc *store* ::acc/controller c)
         first-tenant (random-uuid)
         second-tenant (random-uuid)
         started (promise) resume (promise) other (promise)
-        start #(tp/start-tenant-poller {:event-store store :tenant-ids #{%}
+        start #(tp/start-tenant-poller {:event-store *store* :tenant-ids #{%}
+                                        :concurrency-controller c
                                         :poll-interval-ms 5})]
     (doseq [tid [first-tenant second-tenant]] (append! tid 1))
     (register! :test/shared

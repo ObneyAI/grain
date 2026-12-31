@@ -1,7 +1,8 @@
 ;; Run in a fresh JVM with clojure -J-Xmx1g -M:dev scripts/benchmarks/tenant-poller.clj
 ;; Set POLLER_PG_PORT and POSTGRES_PASSWORD for the mixed workload on disposable
 ;; local PostgreSQL. Each run creates new tenants and leaves their data in place.
-(require '[ai.obney.grain.event-store-v3.interface :as es]
+(require '[ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
+         '[ai.obney.grain.event-store-v3.interface :as es]
          '[ai.obney.grain.event-store-postgres-v3.interface]
          '[clojure.java.io :as io]
          '[ai.obney.grain.schema-util.interface :refer [defschemas]]
@@ -76,12 +77,13 @@
                      :ms span :reads @calls)))
         (finally (stop! poller) (es/stop store))))))
 
-(defn mixed! [store size]
+(defn mixed! [store controller size]
   (let [tenants (repeatedly 2 random-uuid)
         subscribed (set (take 10 processors))
         seen (atom {})
         lag (atom [])
-        config {:event-store store :tenant-ids (set tenants) :poll-interval-ms 25
+        config {:event-store store :concurrency-controller controller
+                :tenant-ids (set tenants) :poll-interval-ms 25
                 :batch-size 10 :thread-pool-size size}
         pool (get-in store [:state :ai.obney.grain.event-store-postgres-v3.core/connection-pool])
         bean (.getHikariPoolMXBean pool)
@@ -150,8 +152,9 @@
     (let [store (es/start {:conn {:type :postgres :server-name "127.0.0.1"
                                   :database-name "postgres" :port-number port
                                   :username "postgres" :password (System/getenv "POSTGRES_PASSWORD")
-                                  :maximum-pool-size 20 :minimum-idle 20}})]
+                                  :maximum-pool-size 20 :minimum-idle 20}})
+          controller (acc/from-source (es/pressure-source store))]
       (try
-        (sweep! #(mixed! store %))
+        (sweep! #(mixed! store controller %))
         (finally (es/stop store)))))
   (finally (shutdown-agents)))

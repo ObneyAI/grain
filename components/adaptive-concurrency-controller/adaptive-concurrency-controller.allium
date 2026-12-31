@@ -1,11 +1,16 @@
 -- allium: 3
--- One controller belongs to one shared resource. Only participating work
+-- The application creates one controller per shared resource. Participating work
 -- consumes permits. Other users of the resource contribute to pressure.
 
 contract AdaptiveConcurrency {
     acquire: (consumer: Any) -> Boolean
     release: () -> Any
     limit: () -> Integer
+
+    @invariant ApplicationOwnership
+        -- An application can build a controller from capacity and a live
+        -- observation of free units and waiting requests. An absent source
+        -- yields no controller. Consumers share only the instance passed in.
 
     @invariant SharedBound
         -- All consumers of one controller share a positive limit bounded by

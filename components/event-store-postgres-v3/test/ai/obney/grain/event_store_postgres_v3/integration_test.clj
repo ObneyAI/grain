@@ -1,6 +1,5 @@
 (ns ai.obney.grain.event-store-postgres-v3.integration-test
-  (:require [ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
-            [clojure.test :refer :all]
+  (:require [clojure.test :refer :all]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.grain.event-store-v3.interface.backend :as backend]
@@ -111,19 +110,15 @@
 (defn tx-events [events]
   (filterv #(= :grain/tx (:event/type %)) events))
 
-(deftest background-controller-observes-the-started-pool
-  (let [c (::acc/controller *event-store*)
+(deftest store-exposes-live-pool-pressure-without-owning-a-controller
+  (let [{:keys [capacity sample]} (es/pressure-source *event-store*)
         size (.getMaximumPoolSize (pg-pool))]
-    (is (some? c))
-    (when c
-      (is (= (min size (+ 2 (.availableProcessors (Runtime/getRuntime)))) (acc/limit c)))
-      (let [connections (repeatedly size #(.getConnection (pg-pool)))]
-        (try
-          (dorun connections)
-          (is (acc/acquire! c (constantly true)))
-          (is (<= (acc/limit c) (max 1 (quot size 2))))
-          (acc/release! c)
-          (finally (run! #(.close %) connections)))))))
+    (is (not (contains? *event-store* :ai.obney.grain.adaptive-concurrency-controller.interface/controller)))
+    (is (= size capacity))
+    (is (= {:free size :waiting 0} (sample)))
+    (with-open [_ (.getConnection (pg-pool))]
+      (is (= (dec size) (:free (sample)))))
+    (is (= size (:free (sample))))))
 
 (deftest privileged-retention-compaction-is-durable
   (let [admin (retention/administration *event-store*)

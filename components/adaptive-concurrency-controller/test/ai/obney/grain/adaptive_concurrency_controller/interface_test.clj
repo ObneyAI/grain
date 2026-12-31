@@ -76,3 +76,18 @@
       (acc/release! c)
       (doseq [task tasks] (is (not= :timeout (deref task 2000 :timeout))))
       (is (= [0 1 2 3] @order)))))
+
+;; AdaptiveConcurrency.ApplicationOwnership
+(deftest application-creates-independent-controllers-from-live-measurements
+  (is (nil? (acc/from-source nil)))
+  (let [free (atom 2)
+        source {:capacity 2 :sample #(hash-map :free @free :waiting 0)}
+        a (acc/from-source source)
+        b (acc/from-source source)]
+    (is (not (identical? a b)))
+    (reset! free 0)
+    (is (acc/acquire! a (constantly true)))
+    (try
+      (is (= 1 (acc/limit a)))
+      (is (= 2 (acc/limit b)))
+      (finally (acc/release! a)))))

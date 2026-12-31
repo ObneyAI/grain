@@ -143,6 +143,7 @@
                         :context (::app-context ctx)
                         :poll-interval-ms 250
                         :batch-size (::batch-size ctx)
+                        :concurrency-controller (::concurrency-controller ctx)
                         :thread-pool-size (::thread-pool-size ctx)})]
           (reset! poller-atom (assoc poller :tenant-ids-atom tenant-ids-atom)))))))
 
@@ -174,7 +175,8 @@
      :node-metadata        - optional metadata map for this node
      :heartbeat-interval-ms - heartbeat period (default 5000)
      :staleness-threshold-ms - time before a node is considered dead (default 15000)
-     :thread-pool-size     - per-node ceiling (default 32, subject to resource capacity)
+     :concurrency-controller - optional application-owned controller
+     :thread-pool-size     - local ceiling (default 32, capped at CPUs + 2 without a controller)
      :batch-size           - inputs per tenant/processor turn (default 100)
      :strategy             - assignment strategy (default :round-robin)"
   [{:keys [event-store cache context node-id node-metadata
@@ -193,6 +195,7 @@
              :tenant-id events/control-plane-tenant-id
              ::app-context context
              ::batch-size batch-size
+             ::concurrency-controller (:concurrency-controller config)
              ::thread-pool-size (tp/tenant-poller-thread-pool-size config)}
         poller-atom (atom nil)
         interval (Duration/ofMillis heartbeat-interval-ms)

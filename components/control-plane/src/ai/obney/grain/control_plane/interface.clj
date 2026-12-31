@@ -17,10 +17,10 @@
 (def ->lease-released events/->lease-released)
 
 (defn start
-  "Start a node. :thread-pool-size limits concurrent tenant/processor
-   batches on this node (default ceiling 32). A shared controller can lower
-   concurrency. :batch-size limits inputs per batch
-   (default 100). Both must be positive integers."
+  "Start a node. Pass the application's :concurrency-controller to share a
+   resource limit. :thread-pool-size sets a positive local ceiling, defaulting
+   to 32 with a controller or min(32, CPUs + 2) without one. :batch-size limits
+   inputs per batch (positive integer, default 100)."
   [config]
   (core/start config))
 

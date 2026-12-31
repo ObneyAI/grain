@@ -184,6 +184,11 @@ contract EventStoreTelemetry {
     record_append: (backend: String, outcome: String, event_count: Integer) -> Any
     record_read: (backend: String, outcome: String, event_count: Integer) -> Any
 
+    @invariant OptionalPressureSource
+        -- A started store may expose capacity and a non-blocking observation
+        -- of free capacity and waiting requests. Unsupported stores expose
+        -- no source. The store never creates or owns a concurrency controller.
+
     @invariant AppendOutcomeCoverage
         -- Every append attempt records EventAppendDuration and exactly one of
         -- EventAppendSucceeded or EventAppendFailed. Successful attempts also

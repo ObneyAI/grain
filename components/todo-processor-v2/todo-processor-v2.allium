@@ -810,9 +810,11 @@ surface DomainProcessing {
         -- at most one outstanding batch, even across repeated polls.
 
     @guarantee AdaptiveTenantPolling
-        -- Pollers sharing a resource controller must obtain its permission
-        -- before dispatch in addition to respecting their own thread_pool_size
-        -- ceiling. Release both on completion, failure or rejected submission.
+        -- Only an explicitly supplied controller governs a poller. Reject
+        -- invalid controllers before startup. Pollers sharing an application
+        -- controller must obtain its permission before dispatch and respect
+        -- their own thread_pool_size ceiling. Release both on completion,
+        -- failure or rejected submission.
         -- Recheck ownership and shutdown after waiting. Without a controller
         -- use available processors plus two up to the default ceiling, unless
         -- the caller explicitly sets a worker limit.

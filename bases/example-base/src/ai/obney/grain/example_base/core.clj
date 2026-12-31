@@ -18,6 +18,7 @@
             [ai.obney.grain.read-model-processor-v2.interface :as read-model]
             [ai.obney.grain.periodic-task.interface :as pt]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
+            [ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-model-validator.interface :as event-model-validator]
             [ai.obney.grain.kv-store.interface :as kv]
@@ -65,9 +66,12 @@
               :cache (ig/ref ::cache)
               :tenant-id service-schemas/example-tenant-id}
 
+   ::concurrency-controller {:event-store (ig/ref ::event-store)}
+
    ;; Standalone tenant poller — runs every registered defprocessor for the
    ;; single example tenant. No control plane / pubsub.
    ::processors {:event-store (ig/ref ::event-store)
+                 :concurrency-controller (ig/ref ::concurrency-controller)
                  :cache (ig/ref ::cache)
                  :tenant-id service-schemas/example-tenant-id}
 
@@ -166,9 +170,13 @@
 (defmethod ig/init-key ::context [_ context]
   context)
 
-(defmethod ig/init-key ::processors [_ {:keys [event-store cache tenant-id]}]
+(defmethod ig/init-key ::concurrency-controller [_ {:keys [event-store]}]
+  (acc/from-source (es/pressure-source event-store)))
+
+(defmethod ig/init-key ::processors [_ {:keys [event-store concurrency-controller cache tenant-id]}]
   (tp/start-tenant-poller
    {:event-store event-store
+    :concurrency-controller concurrency-controller
     :tenant-ids #{tenant-id}
     ;; Merged into each handler's context (the poller injects
     ;; :event-store/:tenant-id/:event itself); :cache is needed so the

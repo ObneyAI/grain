@@ -22,10 +22,15 @@ from its last durable checkpoint. See [v3 write contention](event-stores.md#writ
 ## Starting the Control Plane
 
 ```clojure
-(require '[ai.obney.grain.control-plane.interface :as control-plane])
+(require '[ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
+         '[ai.obney.grain.control-plane.interface :as control-plane]
+         '[ai.obney.grain.event-store-v3.interface :as es])
+
+(def controller (acc/from-source (es/pressure-source event-store)))
 
 (def cp (control-plane/start
           {:event-store event-store
+           :concurrency-controller controller
            :cache cache                          ; LMDB KV store for read model L2
            :node-metadata {:address "node-a:8080"} ; included in heartbeats
            :heartbeat-interval-ms 2000
@@ -40,17 +45,22 @@ Register processors with `defprocessor` before starting the control plane. The c
 
 ## Sizing the tenant poller
 
-Pollers using the same started PostgreSQL or SQLite store share an
-`adaptive-concurrency-controller`. It starts at the smaller of the connection
-pool maximum and the JVM processor count plus two. Pool saturation, waiting
+Create one controller per connection pool at application startup. Pass the
+same instance as `:concurrency-controller` to each control plane or standalone
+poller using that pool. PostgreSQL and SQLite expose live measurements through
+`es/pressure-source`. For stores without measurements, both `es/pressure-source`
+and `acc/from-source` return `nil`.
+
+The controller starts at the smaller of the connection pool maximum and
+the JVM processor count plus two. Pool saturation, waiting
 borrowers or queued SQLite writes reduce the limit. As pressure clears,
 waiting work can regain one slot at a time. Active batches finish normally.
 Foreground requests bypass the controller and can still compete for connections.
 
 Use `:thread-pool-size` on `control-plane/start` or `start-tenant-poller` to
 set a per-poller ceiling (default **32**). The shared limit still applies.
-For stores without a controller, the default is the JVM processor count plus
-two, capped at 32. An explicit value sets a fixed limit for those stores.
+Without a supplied controller, each poller defaults to the JVM processor count
+plus two, capped at 32. An explicit value then sets a fixed limit.
 Supply a positive integer up to 2,147,483,647. Invalid values, including an
 explicit `nil`, fail at startup.
 
@@ -66,8 +76,8 @@ before submitting more work. It visits other eligible pairs before starting a
 new pass. A slow handler occupies its slot until it returns. The tenant
 discovery query runs separately.
 
-Start with automatic sizing. Watch connection waits, write latency and
-processor lag together. Lower the ceiling if handlers borrow multiple
+Start with one shared controller and the default ceiling. Watch connection
+waits, write latency and processor lag together. Lower the ceiling if handlers borrow multiple
 connections or foreground requests need more headroom. The controller
 does not reserve connections or coordinate across processes.
 
@@ -78,16 +88,15 @@ own checkpoint. A full shared page can require an additional filtered read.
 
 ### Sharing a controller
 
-For background work on the same resource, reuse the controller on the started
-store. A custom resource can create its own with `(acc/controller capacity
-observe)`. The non-blocking `observe` function returns `:busy`, `:hold` or
-`:spare`. Acquire before submitting work and release on every exit path.
+Pass the same controller to any other background work that should count
+toward the shared limit. For custom resources, the application can call
+`(acc/controller capacity observe)`. The non-blocking `observe` function
+returns `:busy`, `:hold` or `:spare`. Acquire before submitting work and
+release on every exit path.
 
 ```clojure
-(require '[ai.obney.grain.adaptive-concurrency-controller.interface :as acc])
-
-(defn run-background! [store running? work]
-  (if-let [controller (::acc/controller store)]
+(defn run-background! [controller running? work]
+  (if controller
     (when (acc/acquire! controller running?)
       (try (work) (finally (acc/release! controller))))
     (when (running?) (work))))
