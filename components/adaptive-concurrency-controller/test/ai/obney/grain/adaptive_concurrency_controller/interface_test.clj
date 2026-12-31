@@ -63,19 +63,23 @@
 (deftest waiters-keep-their-turn
   (let [c (acc/controller 1 (constantly :hold))
         order (atom [])
+        cancelled (atom nil)
         start (fn [id]
                 (let [entered (promise)
                       done (future
-                             (when (acc/acquire! c #(do (deliver entered true) true))
+                             (when (acc/acquire! c #(do (deliver entered true) (not= id @cancelled)))
                                (try (swap! order conj id)
                                     (finally (acc/release! c)))))]
                   (is (deref entered 1000 false))
                   done))]
     (is (acc/acquire! c (constantly true)))
-    (let [tasks (mapv start (range 4))]
+    (let [tasks (mapv start [0 1 :cancel 2 3])]
+      (reset! cancelled :cancel)
+      (is (nil? (deref (nth tasks 2) 2000 :timeout)))
       (acc/release! c)
       (doseq [task tasks] (is (not= :timeout (deref task 2000 :timeout))))
-      (is (= [0 1 2 3] @order)))))
+      (is (= [0 1 2 3] @order))
+      (is (thrown? IllegalStateException (acc/release! c))))))
 
 ;; AdaptiveConcurrency.ApplicationOwnership
 (deftest application-creates-independent-controllers-from-live-measurements
@@ -88,6 +92,7 @@
     (reset! free 0)
     (is (acc/acquire! a (constantly true)))
     (try
+      (is (= 2 (acc/capacity a)))
       (is (= 1 (acc/limit a)))
       (is (= 2 (acc/limit b)))
       (finally (acc/release! a)))))

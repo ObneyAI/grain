@@ -138,14 +138,14 @@
 
 (defn ready? [poller group]
   (let [watermarks @(:watermarks poller)]
-    (and (empty? (:in-flight poller))
+    (and (empty? @(:in-flight poller))
          (every? (fn [tid] (let [m (watermarks tid)]
                              (and (= (count processors) (count m)) (every? some? (vals m)))))
                  group))))
 
 (defn stop! [poller]
   (when @(:running poller) (tp/stop-tenant-poller poller))
-  (assert (and (.isTerminated (:pool poller)) (empty? (:in-flight poller))
+  (assert (and (.isTerminated (:pool poller)) (empty? @(:in-flight poller))
                (not (.isAlive (:thread poller))))))
 
 (defn exercise! [store pool mode seconds]

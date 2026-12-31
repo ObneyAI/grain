@@ -32,7 +32,7 @@
 (defn stop! [poller]
   (let [start (now)]
     (tp/stop-tenant-poller poller)
-    (assert (and (.isTerminated (:pool poller)) (empty? (:in-flight poller))
+    (assert (and (.isTerminated (:pool poller)) (empty? @(:in-flight poller))
                  (not (.isAlive (:thread poller)))))
     (elapsed start)))
 
@@ -49,7 +49,7 @@
         last-read (atom nil)
         caught-up? (fn [poller id]
                      (and (every? #(= id (get-in @(:watermarks poller) [tid %])) processors)
-                          (empty? (:in-flight poller))))]
+                          (empty? @(:in-flight poller))))]
     (doseq [p processors] (tp/register-processor! p (constantly {}) {:topics #{:bench/input}}))
     (let [poller (tp/start-tenant-poller {:event-store store :tenant-ids #{tid}
                                           :poll-interval-ms 100})]
@@ -103,7 +103,7 @@
                       (swap! waiting max (.getThreadsAwaitingConnection bean))
                       (Thread/sleep 1)))]
       (try
-        (assert (= (or (:capacity controller) size) (.getMaximumPoolSize (:pool @poller))))
+        (assert (= (if controller (acc/capacity controller) size) (.getMaximumPoolSize (:pool @poller))))
         (let [start (now)
               halfway (promise)
               writers (mapv (fn [tid]

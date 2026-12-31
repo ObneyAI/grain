@@ -83,12 +83,12 @@
           (is (.await saturated 5 TimeUnit/SECONDS))
           (is (= tenants @first-tenants) "Spread the first two slots across tenants")
           (is (false? (deref third-read 200 false)))
-          (is (= 2 (count (:in-flight poller))) "No backlog behind blocked reads")
+          (is (= 2 (count @(:in-flight poller))) "No backlog behind blocked reads")
           (deliver release true)
           (is (.await complete 10 TimeUnit/SECONDS))
           (finally (deliver release true) (tp/stop-tenant-poller poller)))
         (is (= 2 @peak))
-        (is (empty? (:in-flight poller)))
+        (is (empty? @(:in-flight poller)))
         (is (= (zipmap all-pairs (repeat [0 1 2 3 4])) @seen))))))
 
 ;; A single worker must check ownership after waiting, including between events.
@@ -148,7 +148,7 @@
           (is (not (realized? stop)))
           (finally (deliver resume true) @stop)))
       (is (.isTerminated (:pool poller)))
-      (is (empty? (:in-flight poller)))
+      (is (empty? @(:in-flight poller)))
       (is (= {first-proc [initial]} @seen))
       (is (= initial (#'core/get-last-processed-id *store* tid first-proc))))
     (let [poller (tp/start-tenant-poller config)
@@ -188,18 +188,18 @@
   (es/append *store* {:tenant-id tid :events [(es/->event {:type :poller/noise :body {}})]})
   (es/head *store* tid))
 
-(defn- await-position! [poller tid n id]
+(defn- await-position! [{:keys [in-flight watermarks]} tid n id]
+  ;; Watermarks are published before the worker releases the pair.
   (let [ready (promise)
-        positions (:watermarks poller)
-        check (fn [wms]
-                (let [ps (get wms tid)]
-                  (when (and (= n (count ps)) (every? #{id} (vals ps)))
+        check (fn [& _]
+                (let [ps (get @watermarks tid)]
+                  (when (and (empty? @in-flight) (= n (count ps)) (every? #{id} (vals ps)))
                     (deliver ready true))))]
-    (add-watch positions ::caught-up (fn [_ _ _ wms] (check wms)))
+    (add-watch in-flight ::caught-up check)
     (try
-      (check @positions)
+      (check)
       (is (deref ready 5000 false))
-      (finally (remove-watch positions ::caught-up)))))
+      (finally (remove-watch in-flight ::caught-up)))))
 
 ;; SharedSubscriptionReads / MonotonicGapFreeWatermark
 (deftest unrelated-advance-needs-one-read-and-no-checkpoints
@@ -288,7 +288,7 @@
           (try
             (is (= :waiting (deref other 150 :waiting)))
             (tp/stop-tenant-poller b)
-            (is (empty? (:in-flight b)))
+            (is (empty? @(:in-flight b)))
             (finally (when @(:running b) (tp/stop-tenant-poller b)))))
         (finally (deliver resume true) (tp/stop-tenant-poller a))))
     (let [b (start second-tenant)]

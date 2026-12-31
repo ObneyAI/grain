@@ -16,11 +16,7 @@
 (def ->lease-acquired events/->lease-acquired)
 (def ->lease-released events/->lease-released)
 
-(defn start
-  "Start a node. Pass the application's :concurrency-controller to share a
-   resource limit. The poller sizes its worker pool automatically.
-   :batch-size limits inputs per batch (positive integer, default 100)."
-  [config]
+(defn start [config]
   (core/start config))
 
 (defn stop [control-plane]

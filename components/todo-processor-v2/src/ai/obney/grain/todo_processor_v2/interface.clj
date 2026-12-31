@@ -106,8 +106,6 @@
 (def validate-concurrency-controller core/validate-concurrency-controller)
 
 (defn start-tenant-poller
-  "Start one poller. Pass the application's :concurrency-controller to share a
-   resource limit. The poller sizes its worker pool automatically."
   [config]
   (core/start-tenant-poller config))
 

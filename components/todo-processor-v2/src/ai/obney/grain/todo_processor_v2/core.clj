@@ -10,7 +10,7 @@
             [clojure.core.async :as async]
             [ai.obney.grain.core-async-thread-pool.interface :as thread-pool]
             [clj-uuid :as uuid])
-  (:import [java.util.concurrent ConcurrentHashMap Executors Semaphore ThreadPoolExecutor TimeUnit]))
+  (:import [java.util.concurrent Executors ThreadPoolExecutor TimeUnit]))
 
 ;; ------------------- ;;
 ;; Processor Registry  ;;
@@ -666,33 +666,19 @@
     (throw (ex-info ":concurrency-controller must be an adaptive concurrency controller" {})))
   controller)
 
-(defn- acquire-slot! [^Semaphore slots controller running]
-  (loop []
-    (cond
-      (not @running) false
-      (not (.tryAcquire slots 50 TimeUnit/MILLISECONDS)) (recur)
-      :else
-      (try
-        (if (or (nil? controller) (acc/acquire! controller #(deref running)))
-          true
-          (do (.release slots) false))
-        (catch Throwable t
-          (.release slots)
-          (throw t))))))
-
 (defn- dispatch-pair!
-  "The single producer waits for capacity in scan order, so hot pairs cannot
-   jump ahead of waiting pairs. Bound outstanding batches as well as threads."
-  [^ThreadPoolExecutor pool ^Semaphore slots controller running ^ConcurrentHashMap in-flight pair task]
-  (when (acquire-slot! slots controller running)
+  [{:keys [pool workers completed controller running in-flight]} pair task]
+  ;; Only the poll loop adds work. A completion wakes it to recheck the bound.
+  (while (and @running (= workers (count @in-flight)))
+    (async/<!! completed))
+  (when (and @running (or (nil? controller) (acc/acquire! controller #(deref running))))
     (let [release! (fn []
-                     (.remove in-flight pair)
+                     (swap! in-flight disj pair)
                      (when controller (acc/release! controller))
-                     (.release slots))]
-      (.put in-flight pair true)
+                     (async/offer! completed true))]
+      (swap! in-flight conj pair)
       (try
-        (.execute pool
-                  ^Runnable
+        (.execute ^ThreadPoolExecutor pool
                   (fn []
                     (try
                       (task)
@@ -715,8 +701,6 @@
       [])))
 
 (defn- shared-pages
-  "One lazy read per common cursor, scoped to this group of tenants. Only
-   workers force a page, after acquiring capacity and checking ownership."
   [{:keys [watermarks] :as ctx} tids registry tenant-wms]
   (let [positions @watermarks]
     (into {}
@@ -825,15 +809,17 @@
   [{:keys [event-store tenant-ids context poll-interval-ms batch-size concurrency-controller]
     :or {poll-interval-ms 250 batch-size 100}}]
   (let [controller (validate-concurrency-controller concurrency-controller)
-        workers (min 32 (or (:capacity controller) (acc/initial-limit)))
+        workers (min 32 (if controller (acc/capacity controller) (acc/initial-limit)))
         running (atom true)
         stopped (promise)
         ;; Local watermarks: {tenant-id -> {proc-name -> last-processed-event-id}}
         watermarks (atom {})
         ;; Track in-flight (tenant, processor) pairs to prevent duplicate dispatch
-        in-flight (ConcurrentHashMap.)
+        in-flight (atom #{})
         pool (Executors/newFixedThreadPool workers)
-        slots (Semaphore. workers)
+        completed (async/chan 1)
+        dispatch {:pool pool :workers workers :completed completed
+                  :running running :in-flight in-flight :controller controller}
         registry-snapshot (fn [] @processor-registry*)
         ;; Resolve tenant-ids (can be atom or set)
         owned-tenants (fn [] (if (instance? clojure.lang.Atom tenant-ids)
@@ -872,14 +858,15 @@
                          [proc-name proc-config] registry :while @running
                          tid group :while @running]
                    (let [pair [tid proc-name]
+                         busy? (contains? @in-flight pair)
                          wm (get-in @watermarks pair ::uninit)
                          tenant-wm (get tenant-wms tid)
                          caught-up? (and (not (identical? ::uninit wm))
                                          (some? wm) (some? tenant-wm)
                                          (uuid/= wm tenant-wm))]
-                     (when-not (or caught-up? (.containsKey in-flight pair))
+                     (when-not (or busy? caught-up?)
                        (let [ctx (assoc poll-context :page (get pages pair))]
-                         (dispatch-pair! pool slots controller running in-flight pair
+                         (dispatch-pair! dispatch pair
                            (fn []
                              ;; Capacity may have been unavailable across a lease change.
                              (when (eligible? tid)
@@ -890,43 +877,39 @@
     (.setDaemon poll-thread true)
     (.setName poll-thread "grain-tenant-poller")
     (.start poll-thread)
-    {:running running
-     :stopped stopped
-     :thread poll-thread
-     :pool pool
-     :in-flight in-flight
-     :watermarks watermarks}))
+    (assoc dispatch :stopped stopped :thread poll-thread :watermarks watermarks)))
 
 (defn stop-tenant-poller
   "Stop the coalesced tenant poller."
-  [{:keys [running stopped thread pool]}]
+  [{:keys [running stopped thread pool completed]}]
   (let [started-at (System/nanoTime)]
-  (when running
-    (reset! running false))
-  (when stopped (deliver stopped true))
-  (when thread
-    (.join thread 5000))
-  (when pool
-    (.shutdown pool)
-    (when-not (.awaitTermination pool 30 TimeUnit/SECONDS)
-      (.shutdownNow pool)
+    (when running
+      (reset! running false))
+    (when completed (async/close! completed))
+    (when stopped (deliver stopped true))
+    (when thread
+      (.join thread 5000))
+    (when pool
+      (.shutdown pool)
       (when-not (.awaitTermination pool 30 TimeUnit/SECONDS)
-        (throw (ex-info "Tenant poller worker pool did not terminate"
-                        (if (instance? ThreadPoolExecutor pool)
-                          {:active-count (.getActiveCount ^ThreadPoolExecutor pool)
-                           :queued-count (.size (.getQueue ^ThreadPoolExecutor pool))}
-                          {}))))))
-  (let [timed-out? (or (and thread (.isAlive ^Thread thread))
-                       (and pool (not (.isTerminated pool))))
-        outcome (if timed-out? "timed-out" "succeeded")]
-    (u/log :metric/metric
-           :metric/name "TodoDrainDuration"
-           :mulog/duration (- (System/nanoTime) started-at)
-           :metric/resolution :high
-           :metric/dimensions {:outcome outcome})
-    (when timed-out?
+        (.shutdownNow pool)
+        (when-not (.awaitTermination pool 30 TimeUnit/SECONDS)
+          (throw (ex-info "Tenant poller worker pool did not terminate"
+                          (if (instance? ThreadPoolExecutor pool)
+                            {:active-count (.getActiveCount ^ThreadPoolExecutor pool)
+                             :queued-count (.size (.getQueue ^ThreadPoolExecutor pool))}
+                            {}))))))
+    (let [timed-out? (or (and thread (.isAlive ^Thread thread))
+                         (and pool (not (.isTerminated pool))))
+          outcome (if timed-out? "timed-out" "succeeded")]
       (u/log :metric/metric
-             :metric/name "TodoDrainTimedOut"
-             :metric/value 1
-             :metric/resolution :low
-             :metric/dimensions {:outcome outcome})))))
+             :metric/name "TodoDrainDuration"
+             :mulog/duration (- (System/nanoTime) started-at)
+             :metric/resolution :high
+             :metric/dimensions {:outcome outcome})
+      (when timed-out?
+        (u/log :metric/metric
+               :metric/name "TodoDrainTimedOut"
+               :metric/value 1
+               :metric/resolution :low
+               :metric/dimensions {:outcome outcome})))))
