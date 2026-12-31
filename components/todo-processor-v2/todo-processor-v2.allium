@@ -694,14 +694,12 @@ rule CatchUp {
         -- The catch-up test seeds events, runs catch-up twice on the same processor
         -- name, and asserts effects fire only on the first pass.
         --
-        -- The coalesced multi-tenant poller adds two efficiency behaviours that do
-        -- not change the guarantees: (1) it probes each tenant's high watermark in
-        -- one query and skips reading a (processor, tenant) pair that is already
-        -- caught up, falling back to a per-pair read if the probe fails (fail
-        -- closed, never starve); (2) it seeds a newly-owned tenant's watermark from
-        -- existing checkpoints exactly once before reading, so a tenant added to a
-        -- running poller's owned set does not reread and reprocess its checkpointed
-        -- history. A blocked handler occupies one slot until it returns.
+        -- The poller probes all owned tenants in one query and skips pairs
+        -- that are caught up. It loads a newly owned tenant's checkpoints
+        -- before reading its events. Processors at the same position in a
+        -- tenant can share a page. A full page may need a filtered follow-up
+        -- read. If the probe or shared read fails, individual reads can
+        -- still make progress. A blocked handler holds its slot until it returns.
 }
 
 ------------------------------------------------------------
@@ -803,9 +801,9 @@ surface DomainProcessing {
     @guarantee BoundedTenantPolling
         -- Derive the worker bound from the supplied controller's capacity
         -- or, without one, available processors plus two. Cap either at 32.
-        -- A legacy worker setting has no effect. The bound covers checkpoint
-        -- and event reads, handling and writes. The shared tenant discovery
-        -- probe is separate. A pair has at most one outstanding batch.
+        -- The bound covers checkpoint and event reads, handling and writes.
+        -- Tenant discovery runs separately. Each tenant and processor pair
+        -- has at most one outstanding batch.
 
     @guarantee AdaptiveTenantPolling
         -- Reject invalid controllers before startup. With an application

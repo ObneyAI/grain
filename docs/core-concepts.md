@@ -130,7 +130,11 @@ The handler receives `:event`, `:event-store` and `:tenant-id`. The poller treat
 | `{:result/events [...] :result/cas guard}` | Append only if the guard passes | The handler’s CAS guard prevents duplicate output |
 | `{}` | Acknowledge without emitting events | Batched with pure results |
 
-A busy result from a handler or a failed checkpoint write stops the tenant's batch. The poller resumes from the
+The tenant poller runs one batch at a time for each tenant and processor pair.
+Different pairs can run concurrently and share event reads while keeping
+separate checkpoints. See [poller sizing and batch size](distributed-coordination.md#sizing-the-tenant-poller).
+
+A busy result from a handler or a failed checkpoint write stops that pair's batch. The poller resumes from the
 last committed checkpoint on its next cycle. With `:after`, an effect can run
 again if its checkpoint fails, so give the external call an idempotency key.
 With `:before`, the effect runs only after the checkpoint commits.

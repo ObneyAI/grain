@@ -15,7 +15,7 @@ editor source locations across the exported Grain macro hooks.
 
 | Component | Coverage |
 | --- | --- |
-| [control-plane](../components/control-plane/control-plane.allium) | Coordinator election, node liveness, committed lease changes and tenant routing. |
+| [control-plane](../components/control-plane/control-plane.allium) | Coordinator election, node liveness, committed lease changes, tenant routing and poller configuration. |
 | [example-service](../components/example-service/example-service.allium) | Named counters, uniqueness and average recomputation in the example service. |
 
 ## Library / Framework (28)
@@ -38,7 +38,7 @@ editor source locations across the exported Grain macro hooks.
 | [event-store-postgres-v3](../components/event-store-postgres-v3/event-store-postgres-v3.allium) | Tenant isolation, ordered reads, bounded lock retries and atomic compaction in Postgres. |
 | [event-store-sqlite-v3](../components/event-store-sqlite-v3/event-store-sqlite-v3.allium) | SQLite write queue, bounded lock retries, indexed reads and atomic compaction. |
 | [event-store-v2](../components/event-store-v2/event-store-v2.allium) | Legacy event-store protocol and in-memory implementation. |
-| [event-store-v3](../components/event-store-v3/event-store-v3.allium) | Tenant-scoped append, CAS, head lookup and write contention. |
+| [event-store-v3](../components/event-store-v3/event-store-v3.allium) | Tenant-scoped append, CAS, head lookup, write contention and optional pool pressure measurements. |
 | [event-tailer](../components/event-tailer/event-tailer.allium) | Tenant and event-type subscriptions, incremental reads and local delivery. |
 | [kv-store](../components/kv-store/kv-store.allium) | Byte-key operations, consistent read snapshots and callback-scoped transactions. |
 | [kv-store-lmdb](../components/kv-store-lmdb/kv-store-lmdb.allium) | Durable key/value storage, atomic writes, snapshot reads and ordered range scans. |
@@ -49,7 +49,7 @@ editor source locations across the exported Grain macro hooks.
 | [read-model-processor](../components/read-model-processor/read-model-processor.allium) | Legacy projection snapshots and incremental replay. |
 | [read-model-processor-v2](../components/read-model-processor-v2/read-model-processor-v2.allium) | Ordinary and keyed projections, replay boundaries, indexed reads, search and joins. |
 | [todo-processor](../components/todo-processor/todo-processor.allium) | Legacy event-driven processing over local pub/sub. |
-| [todo-processor-v2](../components/todo-processor-v2/todo-processor-v2.allium) | Per-tenant checkpoints, initialization, polling, lease fencing and effect delivery. |
+| [todo-processor-v2](../components/todo-processor-v2/todo-processor-v2.allium) | Per-tenant checkpoints, initialization, bounded polling, shared reads, lease fencing and effect delivery. |
 
 ## Infrastructure (10)
 

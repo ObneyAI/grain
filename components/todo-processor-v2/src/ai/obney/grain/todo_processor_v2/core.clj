@@ -812,15 +812,15 @@
 
 (defn start-tenant-poller
   "Start a single poll loop that services all owned tenants.
-   Checks which tenants have new events, reads only those, dispatches
-   handlers via a shared thread pool, batch checkpoints per tenant.
+   Processors at the same position in a tenant can share a read.
+   Each tenant and processor pair advances its own checkpoint.
 
    config keys:
      :event-store      - the event store instance
      :tenant-ids       - set of tenant UUIDs this poller is responsible for (atom or set)
      :context          - optional app context map merged into each handler's context
      :poll-interval-ms - poll frequency (default 250)
-     :batch-size       - max events per tenant per cycle (default 100)
+     :batch-size       - max inputs per tenant and processor per turn (default 100)
      :concurrency-controller - optional application-owned controller"
   [{:keys [event-store tenant-ids context poll-interval-ms batch-size concurrency-controller]
     :or {poll-interval-ms 250 batch-size 100}}]

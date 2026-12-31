@@ -21,74 +21,91 @@ from its last durable checkpoint. See [v3 write contention](event-stores.md#writ
 
 ## Starting the Control Plane
 
+Register processors with `defprocessor` before starting the control plane.
+The node discovers them in the registry and polls its assigned tenants.
+With a started event store and cache, no concurrency configuration is required.
+
 ```clojure
-(require '[ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
-         '[ai.obney.grain.control-plane.interface :as control-plane]
-         '[ai.obney.grain.event-store-v3.interface :as es])
+(require '[ai.obney.grain.control-plane.interface :as control-plane])
 
-(def controller (acc/from-source (es/pressure-source event-store)))
+(def config {:event-store event-store
+             :cache cache
+             :node-metadata {:address "node-a:8080"}
+             :heartbeat-interval-ms 2000
+             :staleness-threshold-ms 6000
+             :strategy :round-robin})
 
-(def cp (control-plane/start
-          {:event-store event-store
-           :concurrency-controller controller
-           :cache cache                          ; LMDB KV store for read model L2
-           :node-metadata {:address "node-a:8080"} ; included in heartbeats
-           :heartbeat-interval-ms 2000
-           :staleness-threshold-ms 6000
-           :strategy :round-robin}))             ; or a custom (fn [active-nodes tenant-ids leases] ...)
+(def cp (control-plane/start config))
 
-;; On shutdown:
+;; On shutdown
 (control-plane/stop cp)
 ```
 
-Register processors with `defprocessor` before starting the control plane. The control plane discovers them from the global registry and starts polling for assigned tenants automatically.
-
 ## Sizing the tenant poller
 
-Create one controller per connection pool at application startup. Pass the
-same instance as `:concurrency-controller` to each control plane or standalone
-poller using that pool. PostgreSQL and SQLite expose live measurements through
-`es/pressure-source`. For stores without measurements, both `es/pressure-source`
-and `acc/from-source` return `nil`.
+By default the worker count is the JVM's available processor count plus
+two, capped at 32. This limits how many batches run at once. You can assign
+more tenants and processors than there are workers.
 
-The controller starts at the smaller of the connection pool maximum and
-the JVM processor count plus two. Pool saturation, waiting
-borrowers or queued SQLite writes reduce the limit. As pressure clears,
-waiting work can regain one slot at a time. Active batches finish normally.
-Foreground requests bypass the controller and can still compete for connections.
+Each worker handles one batch for one tenant and processor, from checkpoint
+lookup through handler execution and writes. The poller waits for a free
+worker before submitting more work and visits other eligible pairs before
+starting a new pass. A slow handler occupies its worker until it returns.
+The tenant discovery query runs separately.
 
-Each poller sizes its worker pool automatically from the controller's
-capacity or, without a controller, the JVM processor count plus two. Either
-way, the poller uses at most 32 workers. The controller can admit fewer
-batches as demand changes. The legacy `:thread-pool-size` key has no effect.
-
-`control-plane/start` and `start-tenant-poller` accept `:batch-size`, a positive
-integer that defaults to **100**. Increasing it lets a processor commit more
-consecutive pure inputs with one checkpoint. Larger batches use more memory
-and can delay other tenants. Effects and conditional writes still checkpoint
-individually.
-
-Each slot covers one batch for one tenant and processor, from checkpoint
-lookup through handler execution and writes. The poller waits for a free slot
-before submitting more work. It visits other eligible pairs before starting a
-new pass. A slow handler occupies its slot until it returns. The tenant
-discovery query runs separately.
-
-Watch connection waits, write latency and processor lag together. The
-controller does not reserve connections or coordinate across processes.
-
-The poller spreads work across tenants in groups up to the worker limit.
-Processors at the same position in a tenant share a bounded read across their
-topics. Each processor still handles its own events in order and commits its
-own checkpoint. A full shared page can require an additional filtered read.
+When a tenant's stream advances, processors at the same position can share
+one read across their topics. Each processor handles its own events in order
+and commits its own checkpoint. A full page can require an additional
+filtered read for a processor that matches only some events.
 
 ### Sharing a controller
 
-Pass the same controller to any other background work that should count
-toward the shared limit. For custom resources, the application can call
-`(acc/controller capacity observe)`. The non-blocking `observe` function
-returns `:busy`, `:hold` or `:spare`. Acquire before submitting work and
-release on every exit path.
+If polling competes with foreground requests for database connections,
+create one controller per pool at application startup. Pass the same instance
+to each `control-plane/start` or standalone `start-tenant-poller` using that
+pool. For example, replace the start call above with the following.
+
+```clojure
+(require '[ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
+         '[ai.obney.grain.event-store-v3.interface :as es])
+
+(def controller (acc/from-source (es/pressure-source event-store)))
+(def cp (control-plane/start (assoc config :concurrency-controller controller)))
+```
+
+[Postgres and SQLite](event-stores.md#connection-pool-pressure) expose live
+pool measurements. For stores without measurements, `acc/from-source` returns
+`nil` and the poller uses the default sizing.
+
+With a controller, each poller has up to 32 workers or the pool capacity,
+whichever is smaller. The controller also limits concurrent batches across
+all participating pollers in this process. That shared limit starts at the
+smaller of pool capacity and the JVM processor count plus two.
+
+- When connections run out, borrowers wait or SQLite writes queue, the
+  controller halves the limit down to a minimum of one. Active batches finish.
+- With one connection free and no waiting work in the store, the limit holds.
+- With at least two connections free and no waiters, sustained demand can
+  raise the limit one batch at a time up to pool capacity.
+
+Foreground requests bypass the controller. It reserves no connections.
+Check connection waits and processor lag together. Reducing contention can
+increase the time processors take to catch up.
+
+### Batch size
+
+Both entry points accept `:batch-size`, a positive integer that defaults to
+**100** inputs per tenant and processor per turn. A larger batch lets a
+processor commit more consecutive pure inputs with one checkpoint. It uses
+more memory and can delay other tenants. Effects and conditional writes
+still checkpoint individually. Batch size does not change the worker count.
+
+### Other background work
+
+To count other work toward the same limit, acquire a slot before starting
+and release it on every exit path. The `running?` predicate must be
+non-blocking. For a custom resource, use `(acc/controller capacity observe)`
+with a non-blocking function that returns `:busy`, `:hold` or `:spare`.
 
 ```clojure
 (defn run-background! [controller running? work]

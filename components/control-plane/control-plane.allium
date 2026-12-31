@@ -352,10 +352,10 @@ surface NodeProcessing {
         demands ProcessingHandoff
 
     @guarantee PollerConcurrency
-        -- The node leaves worker sizing to the poller. A legacy worker
-        -- setting has no effect. Forward the optional application controller
-        -- unchanged from first assignment across lease changes. Reject an
-        -- invalid controller before scheduling or announcing the node.
+        -- The poller determines its worker count. The node forwards the
+        -- application's optional controller unchanged from first assignment
+        -- across lease changes. Reject an invalid controller before scheduling
+        -- or announcing the node.
         -- The node never creates or stops a controller.
 
     @guarantee PollerBatchSize
