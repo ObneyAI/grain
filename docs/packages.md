@@ -13,13 +13,11 @@ obneyai/grain-core-v2
 
 ## grain-core-v2
 
-Core components for [event-sourced applications](core-concepts.md), including
-the tenant poller and [adaptive concurrency controller](distributed-coordination.md#sharing-a-controller).
+Core components for [event-sourced applications](core-concepts.md).
 
 ## grain-control-plane
 
 [Distributed coordination](distributed-coordination.md) for multi-node deployments.
-This package also includes the controller. No separate dependency is required.
 
 ## grain-datastar
 

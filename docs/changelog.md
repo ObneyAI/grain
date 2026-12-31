@@ -2,7 +2,7 @@
 
 ## December 2026
 
-- Tenant pollers now bound concurrent batches automatically and share reads across processors at the same position. Applications can [share a controller](distributed-coordination.md#sharing-a-controller) to slow polling when the database pool is busy. The control plane also accepts [`:batch-size`](distributed-coordination.md#batch-size).
+- [Tenant polling](distributed-coordination.md#sizing-the-tenant-poller) now bounds concurrency automatically, shares reads and supports an optional controller that responds to database load. The control plane accepts `:batch-size`.
 - Generated Datastar pages can set per-resource titles and preview tags, return a real 404 for missing resources in HTML mode, and report render exceptions through the application's μ/log publisher. [Page metadata, status and diagnostics](datastar.md#per-resource-titles-link-previews-and-http-status)
 - Datastar pages can send the first query render in the initial HTML response, so content is readable before JavaScript runs. Set `:datastar/initial-render :html` once in the shared `ds/routes` defaults. Existing routes keep the shell-first default. [First render in the page response](datastar.md#first-render-in-the-page-response)
 - Fixed Go to Definition inside Grain handler macros and for Datastar `with-signals` bindings in clojure-lsp. [Issue #30](https://github.com/ObneyAI/grain/issues/30)

@@ -45,13 +45,10 @@ connection pool. Set these options in the event store’s `:conn` map.
 ## Connection pool pressure
 
 On a started Postgres or SQLite store, `(es/pressure-source store)` returns
-the pool's maximum size as `:capacity` and a zero-argument `:sample` function.
-Calling it reports unused capacity (`:free`) and waiting borrowers (`:waiting`)
-without borrowing a connection. SQLite also counts queued writes in `:waiting`.
-Stores without a pressure source return `nil`.
-
-Applications can use this signal to [share a concurrency controller](distributed-coordination.md#sharing-a-controller)
-across pollers that use the same pool.
+the pool maximum as `:capacity` and a `:sample` function. Call it without
+arguments to measure unused capacity (`:free`) and waiting borrowers
+(`:waiting`) without borrowing a connection. SQLite includes queued writes
+in `:waiting`. Stores without a pressure source return `nil`.
 
 ## Write contention
 
