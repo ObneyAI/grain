@@ -1,5 +1,6 @@
 (ns ai.obney.grain.event-store-sqlite-v3.integration-test
-  (:require [clojure.test :refer :all]
+  (:require [ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
+            [clojure.test :refer :all]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.grain.event-store-v3.interface.backend :as backend]
@@ -116,6 +117,33 @@
 
 (defn tx-events [events]
   (filterv #(= :grain/tx (:event/type %)) events))
+
+(deftest background-controller-observes-the-started-pool
+  (let [c (::acc/controller *event-store*)
+        size (.getMaximumPoolSize (pool))]
+    (is (some? c))
+    (when c
+      (is (= (min size (+ 2 (.availableProcessors (Runtime/getRuntime)))) (acc/limit c)))
+      (let [connections (repeatedly size #(.getConnection (pool)))]
+        (try
+          (dorun connections)
+          (is (acc/acquire! c (constantly true)))
+          (is (<= (acc/limit c) (max 1 (quot size 2))))
+          (acc/release! c)
+          (finally (run! #(.close %) connections)))))))
+
+(deftest queued-writes-reduce-background-concurrency
+  (let [c (::acc/controller *event-store*)
+        writer (get-in *event-store* [:state ::sqlite-core/write-coordinator])
+        resume (promise)]
+    (try
+      (.execute writer ^Runnable (fn [] (deref resume 5000 nil)))
+      (.execute writer ^Runnable (fn [] nil))
+      (let [before (acc/limit c)]
+        (is (acc/acquire! c (constantly true)))
+        (is (< (acc/limit c) before))
+        (acc/release! c))
+      (finally (deliver resume true)))))
 
 (deftest privileged-retention-compaction-is-durable
   (let [admin (retention/administration *event-store*)

@@ -174,7 +174,7 @@
      :node-metadata        - optional metadata map for this node
      :heartbeat-interval-ms - heartbeat period (default 5000)
      :staleness-threshold-ms - time before a node is considered dead (default 15000)
-     :thread-pool-size     - concurrent tenant/processor batches per node (default 32)
+     :thread-pool-size     - per-node ceiling (default 32, subject to resource capacity)
      :batch-size           - inputs per tenant/processor turn (default 100)
      :strategy             - assignment strategy (default :round-robin)"
   [{:keys [event-store cache context node-id node-metadata

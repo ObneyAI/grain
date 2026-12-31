@@ -429,7 +429,8 @@
             (cp/start {:batch-size size}))))))
 
 (deftest poller-size-on-first-assignment
-  (doseq [[opts expected] [[{} 32] [{:thread-pool-size 3} 3]]]
+  (doseq [[opts expected] [[{} (min 32 (+ 2 (.availableProcessors (Runtime/getRuntime))))]
+                           [{:thread-pool-size 3} 3]]]
     (let [store (es/start {:conn {:type :in-memory}})
           instance (harness/make-instance store (uuid/v4))
           tid (uuid/v4)]

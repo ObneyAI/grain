@@ -1181,7 +1181,7 @@
 ;; 15. Bounded concurrency and progress across tenants
 
 (deftest gl1-blocking-handlers-at-scale
-  (testing "GL1: the default admits 32 workers and one blocked tenant leaves the others usable"
+  (testing "GL1: an explicit limit admits 32 workers and one blocked tenant leaves the others usable"
     (let [tenants (set (repeatedly 100 random-uuid))
           blocked (first tenants)
           started (CountDownLatch. 32)
@@ -1202,7 +1202,8 @@
       (try
         (reset! core/processor-registry*
                 {:test/gl1-proc {:topics [:test/event-1] :handler-fn handler}})
-        (let [poller (core/start-tenant-poller {:event-store *event-store* :tenant-ids tenants})]
+        (let [poller (core/start-tenant-poller {:event-store *event-store* :tenant-ids tenants
+                                                :thread-pool-size 32})]
           (try
             (is (.await started 5 TimeUnit/SECONDS))
             (is (.await others 5 TimeUnit/SECONDS))

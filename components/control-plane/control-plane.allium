@@ -357,6 +357,8 @@ surface NodeProcessing {
         -- Node startup rejects thread_pool_size outside the integer range
         -- 1 through 2147483647 before announcing the node or scheduling work.
         -- The poller uses this limit from first assignment across lease changes.
+        -- The configured size is a ceiling. An omitted size preserves the
+        -- poller's automatic sizing on first assignment and reassignment.
 
     @guarantee PollerBatchSize
         -- A positive batch_size bounds inputs per tenant and processor per

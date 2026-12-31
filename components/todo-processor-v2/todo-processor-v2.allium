@@ -809,6 +809,14 @@ surface DomainProcessing {
         -- and writes. The shared tenant discovery probe is separate. A pair has
         -- at most one outstanding batch, even across repeated polls.
 
+    @guarantee AdaptiveTenantPolling
+        -- Pollers sharing a resource controller must obtain its permission
+        -- before dispatch in addition to respecting their own thread_pool_size
+        -- ceiling. Release both on completion, failure or rejected submission.
+        -- Recheck ownership and shutdown after waiting. Without a controller
+        -- use available processors plus two up to the default ceiling, unless
+        -- the caller explicitly sets a worker limit.
+
     @guarantee SharedSubscriptionReads
         -- After initialization, processors at the same position in one tenant
         -- share a bounded read when the tenant advances. A complete window with

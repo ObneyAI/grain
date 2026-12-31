@@ -1,0 +1,27 @@
+-- allium: 3
+-- One controller belongs to one shared resource. Only participating work
+-- consumes permits. Other users of the resource contribute to pressure.
+
+contract AdaptiveConcurrency {
+    acquire: (consumer: Any) -> Boolean
+    release: () -> Any
+    limit: () -> Integer
+
+    @invariant SharedBound
+        -- All consumers of one controller share a positive limit bounded by
+        -- the resource capacity. Start at the smaller of capacity and available
+        -- processors plus two. Different controllers operate independently.
+
+    @invariant PressureResponse
+        -- Under pressure, promptly reduce the limit, down to one. A reduction
+        -- never revokes active work. New work waits until active work is below
+        -- the new limit. With spare capacity and demand at the limit, recover
+        -- one slot at a time. Idle time alone cannot increase the limit.
+        -- An unavailable observation cannot block work or justify an increase.
+
+    @invariant FairProgress
+        -- Consumers wait their turn without spinning or dropping work.
+        -- Cancellation while waiting takes no slot. Each successful acquisition
+        -- occupies one slot until released, including when work fails.
+        -- Stopping one consumer cannot close the controller for others.
+}

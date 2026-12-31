@@ -1,6 +1,7 @@
 (ns ai.obney.grain.event-store-sqlite-v3.core
   (:refer-clojure :exclude [read])
-  (:require [ai.obney.grain.event-store-v3.interface.protocol :as p :refer [EventStore start-event-store]]
+  (:require [ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
+            [ai.obney.grain.event-store-v3.interface.protocol :as p :refer [EventStore start-event-store]]
             [ai.obney.grain.event-store-v3.interface.compaction :as compaction]
             [ai.obney.grain.event-store-v3.interface.write-retry :as retry]
             [ai.obney.grain.event-store-v3.interface.backend :refer [prepare-append single-tag-union]]
@@ -735,11 +736,22 @@
   EventStore
 
   (start [this]
-    (assoc this :state (start config)))
+    (let [system (start config)
+          ^com.zaxxer.hikari.HikariDataSource pool (::connection-pool system)]
+      (cond-> (assoc this :state system)
+        (instance? com.zaxxer.hikari.HikariDataSource pool)
+        (assoc ::acc/controller
+               (let [size (.getMaximumPoolSize pool)
+                     bean (.getHikariPoolMXBean pool)
+                     ^ThreadPoolExecutor writer (::write-coordinator system)]
+                 (acc/controller size
+                   #(acc/pressure (- size (.getActiveConnections bean))
+                                  (+ (.getThreadsAwaitingConnection bean)
+                                     (.size (.getQueue writer))))))))))
 
   (stop [this]
     (stop (:state this))
-    (dissoc this :state))
+    (dissoc this :state ::acc/controller))
 
   (tenants [this]
     (tenants this))

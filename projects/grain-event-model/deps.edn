@@ -14,6 +14,7 @@
         gem/command-processor-v2 {:local/root "../../components/command-processor-v2"}
         gem/query-processor {:local/root "../../components/query-processor"}
         gem/read-model-processor-v2 {:local/root "../../components/read-model-processor-v2"}
+        gem/adaptive-concurrency-controller {:local/root "../../components/adaptive-concurrency-controller"}
         gem/todo-processor-v2 {:local/root "../../components/todo-processor-v2"}
         gem/periodic-task {:local/root "../../components/periodic-task"}
         gem/schema-util {:local/root "../../components/schema-util"}

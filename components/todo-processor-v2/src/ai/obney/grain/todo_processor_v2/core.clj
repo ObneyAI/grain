@@ -1,5 +1,6 @@
 (ns ai.obney.grain.todo-processor-v2.core
-  (:require [cognitect.anomalies :as anom]
+  (:require [ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
+            [cognitect.anomalies :as anom]
             [com.brunobonacci.mulog :as u]
             [ai.obney.grain.event-store-v3.interface.schemas]
             [ai.obney.grain.event-store-v3.interface :as event-store]
@@ -662,36 +663,50 @@
 
 (defn tenant-poller-thread-pool-size
   "Resolve and validate the limit before either the node or the poller starts."
-  [{:keys [thread-pool-size] :or {thread-pool-size 32}}]
-  (when-not (and (integer? thread-pool-size) (<= 1 thread-pool-size Integer/MAX_VALUE))
-    (throw (ex-info ":thread-pool-size must be a positive integer up to Integer/MAX_VALUE"
-                    {:thread-pool-size thread-pool-size})))
-  (int thread-pool-size))
+  [{:keys [event-store] :as config}]
+  (let [default (if (::acc/controller event-store) 32 (min 32 (acc/initial-limit)))
+        size (get config :thread-pool-size default)]
+    (when-not (and (integer? size) (<= 1 size Integer/MAX_VALUE))
+      (throw (ex-info ":thread-pool-size must be a positive integer up to Integer/MAX_VALUE"
+                      {:thread-pool-size size})))
+    (int size)))
+
+(defn- acquire-slot! [^Semaphore slots controller running]
+  (loop []
+    (cond
+      (not @running) false
+      (not (.tryAcquire slots 50 TimeUnit/MILLISECONDS)) (recur)
+      :else
+      (try
+        (if (or (nil? controller) (acc/acquire! controller #(deref running)))
+          true
+          (do (.release slots) false))
+        (catch Throwable t
+          (.release slots)
+          (throw t))))))
 
 (defn- dispatch-pair!
   "The single producer waits for capacity in scan order, so hot pairs cannot
    jump ahead of waiting pairs. Bound outstanding batches as well as threads."
-  [^ThreadPoolExecutor pool ^Semaphore slots running ^ConcurrentHashMap in-flight pair task]
-  (loop []
-    (when @running
-      (if (.tryAcquire slots 50 TimeUnit/MILLISECONDS)
-        (let [release! (fn []
-                         (.remove in-flight pair)
-                         (.release slots))]
-          (.put in-flight pair true)
-          (try
-            (.execute pool
-                      ^Runnable
-                      (fn []
-                        (try
-                          (task)
-                          (catch Throwable t
-                            (u/log ::poller-handler-error :exception t))
-                          (finally (release!)))))
-            (catch Throwable t
-              (release!)
-              (throw t))))
-        (recur)))))
+  [^ThreadPoolExecutor pool ^Semaphore slots controller running ^ConcurrentHashMap in-flight pair task]
+  (when (acquire-slot! slots controller running)
+    (let [release! (fn []
+                     (.remove in-flight pair)
+                     (when controller (acc/release! controller))
+                     (.release slots))]
+      (.put in-flight pair true)
+      (try
+        (.execute pool
+                  ^Runnable
+                  (fn []
+                    (try
+                      (task)
+                      (catch Throwable t
+                        (u/log ::poller-handler-error :exception t))
+                      (finally (release!)))))
+        (catch Throwable t
+          (release!)
+          (throw t))))))
 
 (defn- read-page [{:keys [event-store batch-size]} tid wm topics]
   (let [types (disj (set topics) :grain/tx)]
@@ -811,7 +826,7 @@
      :context          - optional app context map merged into each handler's context
      :poll-interval-ms - poll frequency (default 250)
      :batch-size       - max events per tenant per cycle (default 100)
-     :thread-pool-size - maximum concurrent tenant/processor batches (default 32)"
+     :thread-pool-size - per-poller ceiling (default 32, subject to resource capacity)"
   [{:keys [event-store tenant-ids context poll-interval-ms batch-size]
     :or {poll-interval-ms 250 batch-size 100}
     :as config}]
@@ -824,6 +839,7 @@
         in-flight (ConcurrentHashMap.)
         pool (Executors/newFixedThreadPool thread-pool-size)
         slots (Semaphore. thread-pool-size)
+        controller (::acc/controller event-store)
         registry-snapshot (fn [] @processor-registry*)
         ;; Resolve tenant-ids (can be atom or set)
         owned-tenants (fn [] (if (instance? clojure.lang.Atom tenant-ids)
@@ -869,7 +885,7 @@
                                          (uuid/= wm tenant-wm))]
                      (when-not (or caught-up? (.containsKey in-flight pair))
                        (let [ctx (assoc poll-context :page (get pages pair))]
-                         (dispatch-pair! pool slots running in-flight pair
+                         (dispatch-pair! pool slots controller running in-flight pair
                            (fn []
                              ;; Capacity may have been unavailable across a lease change.
                              (when (eligible? tid)

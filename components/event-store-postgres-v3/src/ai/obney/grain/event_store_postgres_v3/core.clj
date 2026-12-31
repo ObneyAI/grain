@@ -1,6 +1,7 @@
 (ns ai.obney.grain.event-store-postgres-v3.core
   (:refer-clojure :exclude [read])
-  (:require [ai.obney.grain.event-store-v3.interface.protocol :as p :refer [EventStore start-event-store]]
+  (:require [ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
+            [ai.obney.grain.event-store-v3.interface.protocol :as p :refer [EventStore start-event-store]]
             [ai.obney.grain.event-store-v3.interface.compaction :as compaction]
             [ai.obney.grain.event-store-v3.interface.backend :refer [prepare-append single-tag-union]]
             [ai.obney.grain.time.interface :as time]
@@ -666,11 +667,20 @@
   EventStore
 
   (start [this]
-    (assoc this :state (start config)))
+    (let [system (start config)
+          ^com.zaxxer.hikari.HikariDataSource pool (::connection-pool system)]
+      (cond-> (assoc this :state system)
+        (instance? com.zaxxer.hikari.HikariDataSource pool)
+        (assoc ::acc/controller
+               (let [size (.getMaximumPoolSize pool)
+                     bean (.getHikariPoolMXBean pool)]
+                 (acc/controller size
+                   #(acc/pressure (- size (.getActiveConnections bean))
+                                  (.getThreadsAwaitingConnection bean))))))))
 
   (stop [this]
     (stop (:state this))
-    (dissoc this :state))
+    (dissoc this :state ::acc/controller))
 
   (tenants [this]
     (tenants this))

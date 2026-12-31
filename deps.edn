@@ -36,6 +36,7 @@
                                poly/command-processor-v2 {:local/root "components/command-processor-v2"}
                                poly/command-request-handler-v2 {:local/root "components/command-request-handler-v2"}
                                poly/read-model-processor-v2 {:local/root "components/read-model-processor-v2"}
+                               poly/adaptive-concurrency-controller {:local/root "components/adaptive-concurrency-controller"}
                                poly/todo-processor-v2 {:local/root "components/todo-processor-v2"}
                                poly/control-plane {:local/root "components/control-plane"}
                                poly/event-notifier-postgres {:local/root "components/event-notifier-postgres"}

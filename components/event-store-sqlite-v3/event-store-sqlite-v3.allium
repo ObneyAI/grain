@@ -253,6 +253,11 @@ contract CommonEventStoreTelemetry {
     record_append: (outcome: String, event_count: Integer) -> Any
     record_read: (outcome: String, event_count: Integer) -> Any
 
+    @invariant SharedBackgroundCapacity
+        -- One controller per started pool observes connection contention
+        -- and queued writes without borrowing a connection or enqueuing work.
+        -- Foreground operations do not need controller permission.
+
     @invariant BackendParity
         -- Alongside SQLite contention diagnostics, appends and consumed reads
         -- expose the common duration, outcome, count, conflict, and connection

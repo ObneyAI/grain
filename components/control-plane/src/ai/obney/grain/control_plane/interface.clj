@@ -18,7 +18,8 @@
 
 (defn start
   "Start a node. :thread-pool-size limits concurrent tenant/processor
-   batches on this node (default 32). :batch-size limits inputs per batch
+   batches on this node (default ceiling 32). A shared controller can lower
+   concurrency. :batch-size limits inputs per batch
    (default 100). Both must be positive integers."
   [config]
   (core/start config))

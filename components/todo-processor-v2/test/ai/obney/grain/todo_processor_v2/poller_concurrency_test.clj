@@ -1,5 +1,6 @@
 (ns ai.obney.grain.todo-processor-v2.poller-concurrency-test
-  (:require [ai.obney.grain.event-store-v3.interface :as es]
+  (:require [ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
+            [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.schema-util.interface :refer [defschemas]]
             [ai.obney.grain.todo-processor-v2.core :as core]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
@@ -252,3 +253,34 @@
           (is (deref attempted 5000 false))
           (is (= 42 (deref delivered 5000 nil)))
           (finally (tp/stop-tenant-poller poller)))))))
+
+;; DomainProcessing.AdaptiveTenantPolling
+(deftest pollers-share-a-resource-and-can-stop-independently
+  (let [c (acc/controller 1 (constantly :spare))
+        store (assoc *store* ::acc/controller c)
+        first-tenant (random-uuid)
+        second-tenant (random-uuid)
+        started (promise) resume (promise) other (promise)
+        start #(tp/start-tenant-poller {:event-store store :tenant-ids #{%}
+                                        :poll-interval-ms 5})]
+    (doseq [tid [first-tenant second-tenant]] (append! tid 1))
+    (register! :test/shared
+      (fn [{:keys [tenant-id]}]
+        (if (= first-tenant tenant-id)
+          (do (deliver started true) (deref resume 5000 nil))
+          (deliver other true))
+        {}))
+    (let [a (start first-tenant)]
+      (try
+        (is (deref started 2000 false))
+        (let [b (start second-tenant)]
+          (try
+            (is (= :waiting (deref other 150 :waiting)))
+            (tp/stop-tenant-poller b)
+            (is (empty? (:in-flight b)))
+            (finally (when @(:running b) (tp/stop-tenant-poller b)))))
+        (finally (deliver resume true) (tp/stop-tenant-poller a))))
+    (let [b (start second-tenant)]
+      (try
+        (is (deref other 2000 false))
+        (finally (tp/stop-tenant-poller b))))))

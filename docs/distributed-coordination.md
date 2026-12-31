@@ -28,7 +28,6 @@ from its last durable checkpoint. See [v3 write contention](event-stores.md#writ
           {:event-store event-store
            :cache cache                          ; LMDB KV store for read model L2
            :node-metadata {:address "node-a:8080"} ; included in heartbeats
-           :thread-pool-size 8                   ; shared by this node’s tenant processors
            :heartbeat-interval-ms 2000
            :staleness-threshold-ms 6000
            :strategy :round-robin}))             ; or a custom (fn [active-nodes tenant-ids leases] ...)
@@ -41,9 +40,19 @@ Register processors with `defprocessor` before starting the control plane. The c
 
 ## Sizing the tenant poller
 
-Set `:thread-pool-size` on `control-plane/start` or directly on
-`start-tenant-poller`. It defaults to **32**. Supply a positive integer up to
-2,147,483,647. Invalid values, including an explicit `nil`, fail at startup.
+Pollers using the same started PostgreSQL or SQLite store share an
+`adaptive-concurrency-controller`. It starts at the smaller of the connection
+pool maximum and the JVM processor count plus two. Pool saturation, waiting
+borrowers or queued SQLite writes reduce the limit. As pressure clears,
+waiting work can regain one slot at a time. Active batches finish normally.
+Foreground requests bypass the controller and can still compete for connections.
+
+Use `:thread-pool-size` on `control-plane/start` or `start-tenant-poller` to
+set a per-poller ceiling (default **32**). The shared limit still applies.
+For stores without a controller, the default is the JVM processor count plus
+two, capped at 32. An explicit value sets a fixed limit for those stores.
+Supply a positive integer up to 2,147,483,647. Invalid values, including an
+explicit `nil`, fail at startup.
 
 Both entry points accept `:batch-size`, a positive integer that defaults to
 **100**. When a tenant has a backlog, increasing it lets a processor commit
@@ -57,15 +66,32 @@ before submitting more work. It visits other eligible pairs before starting a
 new pass. A slow handler occupies its slot until it returns. The tenant
 discovery query runs separately.
 
-For a **20-connection pool** shared with application traffic, start with
-**8 workers** per poller if one poller uses that pool. This leaves room for
-requests, writers and coordination. If processor lag is high while connection
-waits remain low, try 12. Account for any additional pollers and handlers
-that use multiple connections. The worker limit does not reserve connections.
+Start with automatic sizing. Watch connection waits, write latency and
+processor lag together. Lower the ceiling if handlers borrow multiple
+connections or foreground requests need more headroom. The controller
+does not reserve connections or coordinate across processes.
+
 The poller spreads work across tenants in groups up to the worker limit.
 Processors at the same position in a tenant share a bounded read across their
 topics. Each processor still handles its own events in order and commits its
 own checkpoint. A full shared page can require an additional filtered read.
+
+### Sharing a controller
+
+For background work on the same resource, reuse the controller on the started
+store. A custom resource can create its own with `(acc/controller capacity
+observe)`. The non-blocking `observe` function returns `:busy`, `:hold` or
+`:spare`. Acquire before submitting work and release on every exit path.
+
+```clojure
+(require '[ai.obney.grain.adaptive-concurrency-controller.interface :as acc])
+
+(defn run-background! [store running? work]
+  (if-let [controller (::acc/controller store)]
+    (when (acc/acquire! controller running?)
+      (try (work) (finally (acc/release! controller))))
+    (when (running?) (work))))
+```
 
 ## Tenant-Aware Routing
 

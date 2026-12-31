@@ -277,6 +277,11 @@ contract PostgresTelemetry {
         -- duration, outcome, count, conflict, and connection-failure metrics
         -- with backend = postgres.
 
+    @invariant SharedBackgroundCapacity
+        -- One controller per started pool observes contention and spare
+        -- connections without borrowing one. Its limit cannot exceed pool size.
+        -- Foreground operations do not need controller permission.
+
     @invariant PoolStateIsSampled
         -- Operations sample active, idle, and pending Hikari connections.
         -- Waiting borrowers with every existing connection active additionally
