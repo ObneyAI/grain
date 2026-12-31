@@ -111,3 +111,20 @@ jobs:
       - uses: ./.github/actions/setup-clojure
       - name: Run routing-test
         run: clojure -M:dev scripts/routing-test.clj
+
+  tenant-poller:
+    name: Tenant poller benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-clojure
+      - name: Run CPU, restart and sustained-load checks
+        run: bash scripts/benchmarks/tenant-poller.sh
+      - name: Publish measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tenant-poller-${{ github.sha }}
+          path: artifacts/tenant-poller/
+          if-no-files-found: error
