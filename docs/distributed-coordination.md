@@ -100,11 +100,16 @@ release on every exit path.
 
 ### Running the tenant poller benchmarks
 
-Run `bash scripts/benchmarks/tenant-poller.sh` from the repository root with
-Java 21, Clojure CLI, Docker and OpenSSL. The script starts a disposable
-PostgreSQL container on loopback and stops it on exit. GitHub Actions runs
-the same command on pull requests and pushes to main. Download the
-`tenant-poller` artifact or inspect `artifacts/tenant-poller/` locally.
+The benchmarks run manually. From the repository root with Java 21, Clojure
+CLI, Docker and OpenSSL installed, run
+
+```sh
+bash scripts/benchmarks/tenant-poller.sh
+```
+
+The script starts a disposable PostgreSQL container on loopback and stops
+it on exit. Each run writes logs and a CSV to `artifacts/tenant-poller/`.
+Copy that directory before rerunning if you want to compare runs.
 
 - **CPU checks** run the poller and control plane tests with the JVM reporting
   one and 64 processors.
@@ -127,8 +132,8 @@ with at least one waiting borrower. Shutdown is timed after drain.
 Each measured trial verifies 225,000 inputs, 2,250,000 ordered deliveries,
 output IDs, durable checkpoints and clean shutdown. Compare timing results
 on similar machines. The offered load is fixed, so these runs do not establish
-maximum throughput. Correctness failures and stalls fail CI. Timing differences
-are reported for comparison.
+maximum throughput. The command exits with a nonzero status on a correctness
+failure or stall. Timing differences are reported for comparison.
 
 ## Tenant-Aware Routing
 
