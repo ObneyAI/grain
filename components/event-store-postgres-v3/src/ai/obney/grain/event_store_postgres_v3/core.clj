@@ -218,8 +218,12 @@
          clauses  (->> (concat tenant-clause
                                tag-clauses
                                [(when types
-                                  ["type = ANY(?)"
-                                   (into-array String (mapv #(str ":" (key-fn %)) types))])
+                                  ;; Equality lets PostgreSQL seek the newest checkpoint
+                                  ;; in (tenant_id, type, id) without sorting all matches.
+                                  (if (= 1 (count types))
+                                    ["type = ?" (str ":" (key-fn (first types)))]
+                                    ["type = ANY(?)"
+                                     (into-array String (mapv #(str ":" (key-fn %)) types))]))
                                 (when after ["id > ?" after])
                                 (when as-of  ["id <= ?" as-of])])
                        (remove nil?))

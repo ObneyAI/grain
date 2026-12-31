@@ -70,10 +70,10 @@
           (assert (zero? @calls))
           (append! store tid :bench/other)
           (await! #(caught-up? poller (es/head store tid)))
-          (assert (= 80 @calls))
+          (assert (= 1 @calls) "Caught-up processors share one read")
           (let [span (ms (- @last-read @first-read))]
             (println :burst size :peak @peak :peak-excess (max 0 (- @peak 20))
-                     :ms span :reads-per-sec (/ 80000 span))))
+                     :ms span :reads @calls)))
         (finally (stop! poller) (es/stop store))))))
 
 (defn mixed! [store size]

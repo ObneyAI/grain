@@ -198,6 +198,9 @@ contract EventLog {
         -- (or a node and its replay) attempt the same append concurrently, only
         -- the first commits; the rest are rejected with a conflict. This is the
         -- store-level guarantee the processor's fencing and dedup rest on.
+        -- A conflicting checkpoint must have been committed after the first
+        -- source event in the attempted batch. Exclude earlier history but
+        -- still reject overlap even when the batch ends after that checkpoint.
 
     @invariant ConflictDistinctFromFault
         -- A rejected append carries a distinct conflict outcome, never collapsed
@@ -806,10 +809,20 @@ surface DomainProcessing {
         -- and writes. The shared tenant discovery probe is separate. A pair has
         -- at most one outstanding batch, even across repeated polls.
 
+    @guarantee SharedSubscriptionReads
+        -- After initialization, processors at the same position in one tenant
+        -- share a bounded read when the tenant advances. A complete window with
+        -- no matching events requires no individual reads or durable writes.
+        -- Each processor still receives its own next ordered batch. A partial
+        -- window or failed read never justifies skipping unseen events.
+        -- If a shared read fails, independent subscriptions can still progress.
+
     @guarantee TenantsProcessConcurrently
         -- As slots become available, every eligible pair gets a turn, even
         -- under sustained writes. A blocked handler leaves other slots usable.
-        -- Work waiting for capacity must still be owned when it starts.
+        -- Spread a group of workers across eligible tenants before returning
+        -- to the next processor in that group. Work waiting for capacity
+        -- must still be owned when it starts.
 
     @guarantee GracefulPollerStop
         -- Stop prevents waiting pairs from starting reads or handlers and lets

@@ -56,8 +56,10 @@ For a **20-connection pool** shared with application traffic, start with
 requests, writers and coordination. If processor lag is high while connection
 waits remain low, try 12. Account for any additional pollers and handlers
 that use multiple connections. The worker limit does not reserve connections.
-A smaller limit stretches bursts over more batches. It leaves the number of
-reads triggered by an unrelated event unchanged.
+The poller spreads work across tenants in groups up to the worker limit.
+Processors at the same position in a tenant share a bounded read across their
+topics. Each processor still handles its own events in order and commits its
+own checkpoint. A full shared page can require an additional filtered read.
 
 ## Tenant-Aware Routing
 

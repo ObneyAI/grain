@@ -6,7 +6,9 @@
             [clojure.test :refer [deftest is use-fixtures]])
   (:import [java.util.concurrent CountDownLatch TimeUnit]))
 
-(defschemas events {:poller/input [:map [:n :int]]})
+(defschemas events {:poller/input [:map [:n :int]]
+                    :poller/other [:map [:n :int]]
+                    :poller/noise [:map]})
 
 (def ^:dynamic *store* nil)
 
@@ -43,6 +45,7 @@
   (let [tenants (set (repeatedly 2 random-uuid))
         processors (mapv #(keyword (str "worker-" %)) (range 7))
         all-pairs (for [t tenants p processors] [t p])
+        first-tenants (atom #{})
         saturated (CountDownLatch. 2)
         third-read (promise)
         release (promise)
@@ -60,6 +63,7 @@
     (with-redefs [es/read (fn [store args]
                             (when (> (swap! peak max (swap! active inc)) 2) (deliver third-read true))
                             (try
+                              (swap! first-tenants conj (:tenant-id args))
                               (.countDown saturated)
                               (deref release 5000 nil)
                               (read-events store args)
@@ -68,6 +72,7 @@
                                             :thread-pool-size 2 :batch-size 1 :poll-interval-ms 1})]
         (try
           (is (.await saturated 5 TimeUnit/SECONDS))
+          (is (= tenants @first-tenants) "Spread the first two slots across tenants")
           (is (false? (deref third-read 200 false)))
           (is (= 2 (count (:in-flight poller))) "No backlog behind blocked reads")
           (deliver release true)
@@ -166,3 +171,84 @@
         (finally (tp/stop-tenant-poller poller)))
       (is (= #{[:left 0] [:right 0]} (set (take 2 @order)))
           "Both pairs get a first turn before either takes a second batch"))))
+
+(defn- append-noise! [tid]
+  (es/append *store* {:tenant-id tid :events [(es/->event {:type :poller/noise :body {}})]})
+  (es/head *store* tid))
+
+(defn- await-position! [poller tid n id]
+  (let [ready (promise)
+        positions (:watermarks poller)
+        check (fn [wms]
+                (let [ps (get wms tid)]
+                  (when (and (= n (count ps)) (every? #{id} (vals ps)))
+                    (deliver ready true))))]
+    (add-watch positions ::caught-up (fn [_ _ _ wms] (check wms)))
+    (try
+      (check @positions)
+      (is (deref ready 5000 false))
+      (finally (remove-watch positions ::caught-up)))))
+
+;; SharedSubscriptionReads / MonotonicGapFreeWatermark
+(deftest unrelated-advance-needs-one-read-and-no-checkpoints
+  (let [tid (random-uuid)
+        first-head (append-noise! tid)
+        read-events es/read
+        reads (atom 0)]
+    (doseq [i (range 12)]
+      (tp/register-processor! (keyword (str "idle-" i)) (constantly {})
+                              {:topics #{(keyword "unused" (str i))}}))
+    (with-redefs [es/read (fn [s args]
+                            (when (= first-head (:after args)) (swap! reads inc))
+                            (read-events s args))]
+      (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids #{tid}
+                                            :thread-pool-size 3 :poll-interval-ms 2})]
+        (try
+          (await-position! poller tid 12 first-head)
+          (await-position! poller tid 12 (append-noise! tid))
+          (is (= 1 @reads))
+          (is (empty? (into [] (es/read *store* {:tenant-id tid :types #{:grain/todo-processor-checkpoint}}))))
+          (finally (tp/stop-tenant-poller poller)))))))
+
+(deftest shared-window-preserves-each-subscriptions-next-batch
+  (let [tid (random-uuid)
+        start (append-noise! tid)
+        seen (atom {})
+        done (CountDownLatch. 6)]
+    (doseq [[p topics] [[:both [:poller/input :poller/other]]
+                        [:input [:poller/input]] [:other [:poller/other]]]]
+      (tp/register-processor! p (fn [{:keys [event]}]
+                                  (swap! seen update p (fnil conj []) (:n event))
+                                  (.countDown done)
+                                  {}) {:topics topics}))
+    (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids #{tid}
+                                          :batch-size 2 :thread-pool-size 2 :poll-interval-ms 2})]
+      (try
+        (await-position! poller tid 3 start)
+        (es/append *store* {:tenant-id tid
+                            :events (mapv #(es/->event {:type (if (= 3 %) :poller/other :poller/input)
+                                                       :body {:n %}}) [1 2 3])})
+        (is (.await done 5 TimeUnit/SECONDS))
+        (finally (tp/stop-tenant-poller poller)))
+      (is (= {:input [1 2] :other [3] :both [1 2 3]} @seen)))))
+
+(deftest failed-shared-read-falls-back-without-skipping
+  (let [tid (random-uuid)
+        start (append-noise! tid)
+        read-events es/read
+        attempted (promise)
+        delivered (promise)]
+    (register! :input (fn [{:keys [event]}] (deliver delivered (:n event)) {}))
+    (tp/register-processor! :other (constantly {}) {:topics #{:poller/other}})
+    (with-redefs [es/read (fn [s {:keys [types] :as args}]
+                            (if (= types #{:poller/input :poller/other})
+                              (do (deliver attempted true) (throw (ex-info "Combined read unavailable" {})))
+                              (read-events s args)))]
+      (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids #{tid}
+                                            :poll-interval-ms 5})]
+        (try
+          (await-position! poller tid 2 start)
+          (append! tid 42)
+          (is (deref attempted 5000 false))
+          (is (= 42 (deref delivered 5000 nil)))
+          (finally (tp/stop-tenant-poller poller)))))))

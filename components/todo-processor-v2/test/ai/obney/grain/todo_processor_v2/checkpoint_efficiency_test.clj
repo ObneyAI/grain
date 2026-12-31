@@ -121,3 +121,24 @@
           (is (nil? forward-result)
               "a fresh forward checkpoint still succeeds (nil = no anomaly)"))
         (finally (es/stop store))))))
+
+;; EventLog.CompareAndSwapAdmitsOne / Checkpointing.BatchCheckpointCompleteness
+(deftest checkpoint-guard-starts-after-first-source-even-for-partial-overlap
+  (let [store (es/start {:conn {:type :in-memory}})
+        tid (random-uuid)
+        source! #(first (es/append store {:tenant-id tid :events [(->event {:type :test/trigger})]}))
+        commit! #(#'tp-core/append-batch-with-checkpoint store tid proc-name nil % [])
+        append es/append
+        lower-bounds (atom [])]
+    (try
+      (with-redefs [es/append (fn [s args]
+                                (when-let [cas (:cas args)] (swap! lower-bounds conj (:after cas)))
+                                (append s args))]
+        (let [a (source!) b (source!)]
+          (is (nil? (commit! [a b])))
+          ;; The first checkpoint lies between b and c. A lower bound at c misses it.
+          (let [c (source!)]
+            (is (= ::anom/conflict (::anom/category (commit! [b c]))))
+            (is (nil? (commit! [c])))
+            (is (= (mapv :event/id [a b c]) @lower-bounds)))))
+      (finally (es/stop store)))))

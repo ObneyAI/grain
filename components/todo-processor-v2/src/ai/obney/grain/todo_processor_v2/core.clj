@@ -155,12 +155,12 @@
          result (event-store/append event-store
                   {:tenant-id tenant-id
                    :events all-events
-                   ;; CAS reads only the newest checkpoint (:reverse? + :limit 1):
-                   ;; by the monotonicity invariant the max :triggered-by lives in
-                   ;; the latest checkpoint, so testing it alone is equivalent to
-                   ;; scanning the whole history. O(1) instead of O(N) per write.
+                   ;; A covering checkpoint is committed strictly after its
+                   ;; source. Start at the first source, not the last, so a
+                   ;; checkpoint covering only the prefix still conflicts.
                    :cas {:types #{:grain/todo-processor-checkpoint}
                          :tags  #{[:processor proc-uuid]}
+                         :after conflict-threshold-id
                          :reverse? true
                          :limit 1
                          :predicate-fn
@@ -693,8 +693,50 @@
               (throw t))))
         (recur)))))
 
+(defn- read-page [{:keys [event-store batch-size]} tid wm topics]
+  (let [types (disj (set topics) :grain/tx)]
+    (if (seq types)
+      (let [events (event-store/read event-store
+                     (cond-> {:tenant-id tid :types types :limit batch-size}
+                       wm (assoc :after wm)))]
+        (when (anomaly? events)
+          (throw (ex-info "Tenant poll read failed" events)))
+        (into [] (take batch-size) events))
+      [])))
+
+(defn- shared-pages
+  "One lazy read per common cursor, scoped to this group of tenants. Only
+   workers force a page, after acquiring capacity and checking ownership."
+  [{:keys [watermarks] :as ctx} tids registry tenant-wms]
+  (let [positions @watermarks]
+    (into {}
+      (for [tid tids
+            :let [head (get tenant-wms tid)]
+            :when head
+            [wm processors] (group-by #(get-in positions [tid (key %)] ::uninit) registry)
+            :when (and (not= wm ::uninit) (not= wm head) (next processors))
+            :let [page (delay
+                         (try
+                           (read-page ctx tid wm (mapcat (comp :topics val) processors))
+                           (catch Exception e
+                             (u/log ::shared-poll-read-failed :exception e)
+                             nil)))]
+            [name _] processors]
+        [[tid name] [wm page]]))))
+
+(defn- subscription-batch [{[after page] :page :as ctx} tid wm topics]
+  (if-let [events (when (and page (= wm after)) @page)]
+    (let [types (set topics)
+          matching (filterv #(contains? types (:event/type %)) events)]
+      ;; A full page may hide a sparse subscription's next event. Obtain
+      ;; its ordinary batch before deciding it is safe to advance.
+      (if (and (= (count events) (:batch-size ctx)) (< (count matching) (count events)))
+        (read-page ctx tid wm topics)
+        matching))
+    (read-page ctx tid wm topics)))
+
 (defn- poll-pair!
-  [{:keys [event-store context batch-size watermarks eligible?]}
+  [{:keys [event-store context watermarks eligible?] :as ctx}
    [tid proc-name :as pair] proc-config tenant-wm]
   (let [wm-entry (get-in @watermarks pair ::uninit)
         wm (if (identical? ::uninit wm-entry)
@@ -702,13 +744,7 @@
                (swap! watermarks assoc-in pair db-wm)
                db-wm)
              wm-entry)
-        read-args (cond-> {:tenant-id tid
-                            :types (set (:topics proc-config))}
-                    wm (assoc :after wm))
-        events (into []
-                 (comp (remove #(= :grain/tx (:event/type %)))
-                       (take batch-size))
-                 (event-store/read event-store read-args))]
+        events (subscription-batch ctx tid wm (:topics proc-config))]
     (if (seq events)
       (let [batch-result-events (atom [])
             batch-source-events (atom [])
@@ -819,8 +855,12 @@
                                   (catch Throwable t
                                     (u/log ::tenant-watermark-probe-failed :exception t)
                                     {}))]
-                 (doseq [tid tids :while @running
-                         [proc-name proc-config] registry :while @running]
+                 ;; Spread concurrent appends across tenants without making
+                 ;; later processors wait for a pass over every tenant.
+                 (doseq [group (partition-all thread-pool-size tids) :while @running
+                         :let [pages (shared-pages poll-context group registry tenant-wms)]
+                         [proc-name proc-config] registry :while @running
+                         tid group :while @running]
                    (let [pair [tid proc-name]
                          wm (get-in @watermarks pair ::uninit)
                          tenant-wm (get tenant-wms tid)
@@ -828,11 +868,12 @@
                                          (some? wm) (some? tenant-wm)
                                          (uuid/= wm tenant-wm))]
                      (when-not (or caught-up? (.containsKey in-flight pair))
-                       (dispatch-pair! pool slots running in-flight pair
-                         (fn []
-                           ;; Capacity may have been unavailable across a lease change.
-                           (when (eligible? tid)
-                             (poll-pair! poll-context pair proc-config tenant-wm))))))))
+                       (let [ctx (assoc poll-context :page (get pages pair))]
+                         (dispatch-pair! pool slots running in-flight pair
+                           (fn []
+                             ;; Capacity may have been unavailable across a lease change.
+                             (when (eligible? tid)
+                               (poll-pair! ctx pair proc-config tenant-wm)))))))))
                (catch Throwable t
                  (u/log ::tenant-poller-error :exception t)))
              (deref stopped poll-interval-ms nil))))]
