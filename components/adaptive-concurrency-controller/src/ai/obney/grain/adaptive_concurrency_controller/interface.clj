@@ -7,13 +7,18 @@
 (defn controller? [x]
   (core/controller? x))
 
-(defn controller
-  "observe must be non-blocking and return :busy, :hold or :spare."
-  [capacity observe]
-  (core/controller capacity observe))
+(defn aimd [decision observation]
+  (core/aimd decision observation))
 
-(defn from-source [source]
-  (core/from-source source))
+(defn controller
+  "observe must be non-blocking and return :busy, :hold or :spare.
+   algorithm is a pure function of the previous decision and observation."
+  ([capacity observe] (core/controller capacity observe))
+  ([capacity observe algorithm] (core/controller capacity observe algorithm)))
+
+(defn from-source
+  ([source] (core/from-source source))
+  ([source algorithm] (core/from-source source algorithm)))
 
 (defn capacity [controller]
   (core/capacity controller))

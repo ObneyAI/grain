@@ -49,7 +49,7 @@
         (tp/start-tenant-poller {:concurrency-controller {} :event-store *store* :tenant-ids #{}}))))
 
 ;; DomainProcessing.BoundedTenantPolling / TenantsProcessConcurrently
-(deftest more-processors-than-workers
+(defn- check-two-concurrent-batches! [controller]
   (let [tenants (set (repeatedly 2 random-uuid))
         processors (mapv #(keyword (str "worker-" %)) (range 7))
         all-pairs (for [t tenants p processors] [t p])
@@ -77,7 +77,7 @@
                               (read-events store args)
                               (finally (swap! active dec))))]
       (let [poller (tp/start-tenant-poller {:event-store *store* :tenant-ids tenants
-                                            :concurrency-controller (acc/controller 2 (constantly :hold))
+                                            :concurrency-controller controller
                                             :batch-size 1 :poll-interval-ms 1})]
         (try
           (is (.await saturated 5 TimeUnit/SECONDS))
@@ -90,6 +90,11 @@
         (is (= 2 @peak))
         (is (empty? @(:in-flight poller)))
         (is (= (zipmap all-pairs (repeat [0 1 2 3 4])) @seen))))))
+
+(deftest more-processors-than-workers
+  (check-two-concurrent-batches! (acc/controller 2 (constantly :hold)))
+  ;; The injected limit must apply even when the worker pool has spare capacity.
+  (check-two-concurrent-batches! (acc/controller 5 (constantly :spare) (constantly {:limit 2}))))
 
 ;; A single worker must check ownership after waiting, including between events.
 (deftest lease-moves-while-waiting

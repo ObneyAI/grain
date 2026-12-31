@@ -23,12 +23,24 @@ from its last durable checkpoint. See [v3 write contention](event-stores.md#writ
 
 Register processors with `defprocessor` before starting the control plane.
 The node discovers them in the registry and polls its assigned tenants.
-With a started event store and cache, no concurrency configuration is required.
+
+### Sharing a controller
+
+For Postgres and SQLite, we recommend creating one
+[adaptive concurrency controller](../components/adaptive-concurrency-controller/README.md)
+per connection pool at application startup. Pass the same instance as
+`:concurrency-controller` to each control plane or standalone poller that
+uses that pool.
 
 ```clojure
-(require '[ai.obney.grain.control-plane.interface :as control-plane])
+(require '[ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
+         '[ai.obney.grain.control-plane.interface :as control-plane]
+         '[ai.obney.grain.event-store-v3.interface :as es])
+
+(def controller (acc/from-source (es/pressure-source event-store)))
 
 (def config {:event-store event-store
+             :concurrency-controller controller
              :cache cache  ; LMDB KV store for read model L2
              :node-metadata {:address "node-a:8080"}
              :heartbeat-interval-ms 2000
@@ -41,12 +53,17 @@ With a started event store and cache, no concurrency configuration is required.
 (control-plane/stop cp)
 ```
 
+The controller reduces the shared limit on concurrent batches when
+[pool pressure](event-stores.md#connection-pool-pressure) rises and restores
+capacity gradually as connections become available. Foreground requests
+bypass the controller. Monitor connection waits and processor lag together,
+since reducing contention can slow catch-up.
+
 ## Sizing the tenant poller
 
-Each poller defaults to the JVM's available processor count plus two workers,
-capped at 32. More tenants and processors can take turns as workers become
-free. Each worker handles one batch for one tenant and processor. Processors
-at the same position in a tenant can share a read while handling events in
+Each poller uses up to the pool capacity or 32 workers, whichever is smaller.
+Each worker handles one batch for one tenant and processor. Processors at
+the same position in a tenant can share a read while handling events in
 order and committing their own checkpoints.
 
 Both `control-plane/start` and standalone `start-tenant-poller` accept
@@ -55,28 +72,9 @@ tenant and processor per turn. Larger batches let more consecutive pure
 inputs share a checkpoint but can delay other tenants. Effects and
 conditional writes still checkpoint individually.
 
-### Sharing a controller
-
-If polling competes with foreground requests for connections, create one
-[adaptive concurrency controller](../components/adaptive-concurrency-controller/README.md)
-per pool at application startup. Pass it to each poller or control plane
-using that pool. Replace the start call above with the following.
-
-```clojure
-(require '[ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
-         '[ai.obney.grain.event-store-v3.interface :as es])
-
-(def controller (acc/from-source (es/pressure-source event-store)))
-(def cp (control-plane/start (assoc config :concurrency-controller controller)))
-```
-
-Each participating poller uses up to the pool capacity or 32 workers,
-whichever is smaller. The controller reduces the shared limit on concurrent
-batches when [pool pressure](event-stores.md#connection-pool-pressure) rises.
-Stores without measurements yield a `nil` controller and use default sizing.
-
-Foreground requests bypass the controller. Monitor both connection waits
-and processor lag, since reducing contention can slow catch-up.
+For compatibility, existing applications can omit `:concurrency-controller`.
+In that case, or when the store provides no pressure measurements, each
+poller uses the JVM's available processor count plus two workers, capped at 32.
 
 ## Tenant-Aware Routing
 

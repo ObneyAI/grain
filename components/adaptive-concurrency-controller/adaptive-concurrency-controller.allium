@@ -16,13 +16,22 @@ contract AdaptiveConcurrency {
         -- All consumers of one controller share a positive limit bounded by
         -- the resource capacity. Start at the smaller of capacity and available
         -- processors plus two. Different controllers operate independently.
+        -- Reductions never revoke active work. New work waits until active
+        -- work is below the limit.
+
+    @invariant AlgorithmChoice
+        -- The application may supply a pure decision function at creation.
+        -- It receives its previous decision, initially just the starting limit,
+        -- and the capacity, active count, pressure signal and elapsed time.
+        -- Only its limit affects admission. A failed decision or a missing,
+        -- non-integer or out-of-bounds limit fails that acquisition without
+        -- changing the previous decision, taking a slot or blocking successors.
 
     @invariant PressureResponse
-        -- Under pressure, promptly reduce the limit, down to one. A reduction
-        -- never revokes active work. New work waits until active work is below
-        -- the new limit. With spare capacity and demand at the limit, recover
-        -- one slot at a time. Idle time alone cannot increase the limit.
-        -- An unavailable observation cannot block work or justify an increase.
+        -- By default, additive increase and multiplicative decrease (AIMD)
+        -- halves the limit under pressure, down to one. With spare capacity
+        -- and demand at the limit, recover one slot at a time. Idle time alone
+        -- cannot increase the limit. A failed observation signals hold.
 
     @invariant FairProgress
         -- Consumers wait their turn without spinning or dropping work.

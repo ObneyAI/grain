@@ -96,3 +96,45 @@
       (is (= 1 (acc/limit a)))
       (is (= 2 (acc/limit b)))
       (finally (acc/release! a)))))
+
+(deftest aimd-honours-recovery-interval
+  (let [step (fn [state signal t]
+               (acc/aimd state {:capacity 8 :active 4 :signal signal :elapsed-ns t}))
+        reduced (step {:limit 8} :busy 0)]
+    (is (= 4 (:limit reduced)))
+    (is (= 4 (:limit (step reduced :busy 249999999))))
+    (is (= 2 (:limit (step reduced :busy 250000000))))
+    (is (= 4 (:limit (step reduced :spare 249999999))))
+    (is (= 5 (:limit (step reduced :spare 250000000))))))
+
+;; AdaptiveConcurrency.AlgorithmChoice / SharedBound
+(deftest application-selects-a-stateful-algorithm
+  (let [step (fn [{:keys [at]} {:keys [active capacity signal elapsed-ns]}]
+               (if (and at (<= at elapsed-ns) (= :spare signal))
+                 {:limit (min capacity (inc active))}
+                 {:limit 1 :at elapsed-ns}))
+        source {:capacity 3 :sample (constantly {:free 3 :waiting 0})}]
+    (is (nil? (acc/from-source nil step)))
+    (doseq [c [(acc/from-source source step) (acc/controller 3 (constantly :spare) step)]]
+      (is (acc/acquire! c (constantly true)))
+      (is (= 1 (acc/limit c)))
+      (is (true? (deref (future (acc/acquire! c (constantly true))) 1000 :timeout)))
+      (is (= 2 (acc/limit c)))
+      (acc/release! c)
+      (acc/release! c))))
+
+(deftest invalid-decisions-leave-the-controller-usable
+  (is (thrown? IllegalArgumentException (acc/controller 2 (constantly :hold) nil)))
+  (doseq [invalid [nil {} {:limit 0} {:limit 1.5} {:limit 3} :throw]]
+    (let [signal (atom :busy)
+          step (fn [state {:keys [signal]}]
+                 (if (= :busy signal)
+                   (if (= :throw invalid) (throw (ex-info "bad decision" {})) invalid)
+                   state))
+          c (acc/controller 2 #(deref signal) step)]
+      (is (thrown? Exception (acc/acquire! c (constantly true))))
+      (is (= 2 (acc/limit c)))
+      (reset! signal :hold)
+      (is (true? (deref (future (acc/acquire! c (constantly true))) 1000 :timeout)))
+      (acc/release! c)
+      (is (thrown? IllegalStateException (acc/release! c))))))
