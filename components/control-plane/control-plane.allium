@@ -118,6 +118,7 @@ enum AssignmentStrategy { round_robin }
 config {
     -- Shared tenant poller concurrency on this node.
     thread_pool_size: Integer = 32
+    batch_size: Integer = 100
     -- How often a node proves it is alive.
     heartbeat_interval: Duration = 5.seconds
     -- How long a node may be silent before it is presumed dead. Deliberately
@@ -356,6 +357,12 @@ surface NodeProcessing {
         -- Node startup rejects thread_pool_size outside the integer range
         -- 1 through 2147483647 before announcing the node or scheduling work.
         -- The poller uses this limit from first assignment across lease changes.
+
+    @guarantee PollerBatchSize
+        -- A positive batch_size bounds inputs per tenant and processor per
+        -- turn. Reject invalid sizes before scheduling or announcing the node.
+        -- Consecutive pure inputs share a checkpoint up to this bound.
+        -- Effect and conditional handlers retain their individual checkpoints.
 
     @guarantee ProcessesOnlyOwnedTenants
         -- A node processes events for exactly the tenants it currently holds

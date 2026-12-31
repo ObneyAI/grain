@@ -356,6 +356,18 @@
                               tenant-id])
           :tenants/last_event_id))
 
+(defn- lock-and-read-head [conn tenant-id timeout-ms]
+  ;; One JDBC call. Keep the head SELECT in a separate statement so READ
+  ;; COMMITTED takes a fresh snapshot after waiting for the previous writer.
+  (-> (jdbc/execute! conn
+        ["SELECT set_config('app.tenant_id', ?, true) AS tenant,
+                 set_config('lock_timeout', ?, true) AS timeout;
+          SELECT pg_advisory_xact_lock(?);
+          SELECT last_event_id FROM grain.tenants WHERE id = ?"
+         (str tenant-id) (str timeout-ms "ms") (tenant-lock-key tenant-id) tenant-id]
+        {:multi-rs true :builder-fn rs/as-unqualified-lower-maps})
+      peek first :last_event_id))
+
 (defn- append-once
   [event-store {{:keys [predicate-fn] :as cas} :cas
                 :keys [tenant-id events tx-metadata]}]
@@ -364,14 +376,8 @@
     (try
       (jdbc/with-transaction
        [conn pool]
-      ;; Set tenant context for RLS
-      (jdbc/execute! conn [(str "SET LOCAL app.tenant_id = '" (str tenant-id) "'")])
-      ;; Per-tenant advisory lock
-      (jdbc/execute! conn [(str "SET LOCAL lock_timeout = '"
-                                (:write-lock-timeout-ms (retry/policy (:config event-store)))
-                                "ms'")])
-      (jdbc/execute! conn ["SELECT pg_advisory_xact_lock(?)" (tenant-lock-key tenant-id)])
-      (let [last-id (committed-last-event-id conn tenant-id)
+      (let [timeout-ms (:write-lock-timeout-ms (retry/policy (:config event-store)))
+            last-id (lock-and-read-head conn tenant-id timeout-ms)
             persist! (fn []
                        (let [{:keys [events events-with-tx last-event-id]}
                              (prepare-append last-id events tx-metadata)]

@@ -18,7 +18,8 @@
 
 (defn start
   "Start a node. :thread-pool-size limits concurrent tenant/processor
-   batches on this node (positive integer, default 32)."
+   batches on this node (default 32). :batch-size limits inputs per batch
+   (default 100). Both must be positive integers."
   [config]
   (core/start config))
 

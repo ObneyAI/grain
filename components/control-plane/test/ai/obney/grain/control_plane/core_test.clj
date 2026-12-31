@@ -423,7 +423,10 @@
                 cp/emit-heartbeat! (fn [& _] (throw (AssertionError. "Announced before validation")))]
     (doseq [size [nil 0 -1 1.5 "4" 2147483648]]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #":thread-pool-size"
-            (cp/start {:thread-pool-size size}))))))
+            (cp/start {:thread-pool-size size}))))
+    (doseq [size [nil 0 -1 1.5 "4"]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #":batch-size"
+            (cp/start {:batch-size size}))))))
 
 (deftest poller-size-on-first-assignment
   (doseq [[opts expected] [[{} 32] [{:thread-pool-size 3} 3]]]
@@ -438,3 +441,31 @@
             (is (= expected (.getMaximumPoolSize (:pool @(:poller-atom node)))))
             (finally (cp/stop node))))
         (finally (harness/stop-instance instance) (es/stop store))))))
+
+;; NodeProcessing.PollerBatchSize / Checkpointing.BatchCheckpointCompleteness
+(deftest node-batches-pure-inputs-without-changing-delivery
+  (doseq [[opts ends] [[{} [99 149]] [{:batch-size 150} [149]]]]
+    (let [store (es/start {:conn {:type :in-memory}})
+          instance (harness/make-instance store (uuid/v4))
+          tid (uuid/v4)
+          inputs (es/append store {:tenant-id tid
+                                   :events (vec (repeat 150 (es/->event {:type :test/lifecycle-event :body {}})))})
+          seen (atom [])
+          checkpoints #(into [] (map :triggered-by)
+                             (es/read store {:tenant-id tid :types #{:grain/todo-processor-checkpoint}}))
+          old @tp/processor-registry*]
+      (try
+        (reset! tp/processor-registry* {})
+        (tp/register-processor! :test/batch
+          (fn [{:keys [event]}] (swap! seen conj (:event/id event)) {})
+          {:topics #{:test/lifecycle-event}})
+        (let [node (cp/start (merge instance {:heartbeat-interval-ms 100} opts))]
+          (try
+            (is (harness/wait-for #(= (:event/id (peek inputs)) (peek (checkpoints)))))
+            (is (= (mapv :event/id inputs) @seen))
+            (is (= (mapv #(:event/id (nth inputs %)) ends) (checkpoints)))
+            (finally (cp/stop node))))
+        (finally
+          (reset! tp/processor-registry* old)
+          (harness/stop-instance instance)
+          (es/stop store))))))

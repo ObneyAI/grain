@@ -45,6 +45,12 @@ Set `:thread-pool-size` on `control-plane/start` or directly on
 `start-tenant-poller`. It defaults to **32**. Supply a positive integer up to
 2,147,483,647. Invalid values, including an explicit `nil`, fail at startup.
 
+Both entry points accept `:batch-size`, a positive integer that defaults to
+**100**. When a tenant has a backlog, increasing it lets a processor commit
+more consecutive pure inputs with one checkpoint. Larger batches use more
+memory and can delay other tenants. Effects and conditional writes still
+checkpoint individually.
+
 Each slot covers one batch for one tenant and processor, from checkpoint
 lookup through handler execution and writes. The poller waits for a free slot
 before submitting more work. It visits other eligible pairs before starting a

@@ -905,6 +905,32 @@
       (is (pos? (compare (es/head *event-store* *tenant-id*) expected))))))
 
 
+(deftest waiting-append-reads-the-head-committed-by-the-lock-holder
+  (append-event! :test/alpha #{})
+  (let [new-head (uuid/v7)
+        waiting
+        (jdbc/with-transaction [writer (pg-pool)]
+          (jdbc/execute! writer ["SELECT pg_advisory_xact_lock(?)" (pg-core/tenant-lock-key *tenant-id*)])
+          (jdbc/execute! writer ["UPDATE grain.tenants SET last_event_id = ? WHERE id = ?"
+                                 new-head *tenant-id*])
+          (let [reader (future
+                         (jdbc/with-transaction [tx (pg-pool)]
+                           [(#'pg-core/lock-and-read-head tx *tenant-id* 5000)
+                            (jdbc/execute-one! tx
+                              ["SELECT current_setting('app.tenant_id') AS tenant,
+                                       current_setting('lock_timeout') AS timeout"]
+                              {:builder-fn rs/as-unqualified-lower-maps})]))]
+            ;; Commit only after the second connection is waiting on this lock.
+            (is (some (fn [_]
+                        (or (jdbc/execute-one! writer
+                              ["SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                                AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"])
+                            (Thread/sleep 10)))
+                      (range 200)))
+            reader))]
+    (is (= [new-head {:tenant (str *tenant-id*) :timeout "5s"}] @waiting))))
+
+
 (deftest committed-head-excludes-uncommitted-watermarks
   (append-event! :test/alpha #{})
   (let [committed (es/head *event-store* *tenant-id*)]

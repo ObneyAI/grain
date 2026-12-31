@@ -142,7 +142,7 @@
                         :tenant-ids tenant-ids-atom
                         :context (::app-context ctx)
                         :poll-interval-ms 250
-                        :batch-size 100
+                        :batch-size (::batch-size ctx)
                         :thread-pool-size (::thread-pool-size ctx)})]
           (reset! poller-atom (assoc poller :tenant-ids-atom tenant-ids-atom)))))))
 
@@ -175,19 +175,24 @@
      :heartbeat-interval-ms - heartbeat period (default 5000)
      :staleness-threshold-ms - time before a node is considered dead (default 15000)
      :thread-pool-size     - concurrent tenant/processor batches per node (default 32)
+     :batch-size           - inputs per tenant/processor turn (default 100)
      :strategy             - assignment strategy (default :round-robin)"
   [{:keys [event-store cache context node-id node-metadata
-           heartbeat-interval-ms staleness-threshold-ms strategy]
-    :or {heartbeat-interval-ms 5000
+           heartbeat-interval-ms staleness-threshold-ms strategy batch-size]
+    :or {batch-size 100
+         heartbeat-interval-ms 5000
          staleness-threshold-ms 15000
          strategy :round-robin
          node-metadata {}}
     :as config}]
+  (when-not (pos-int? batch-size)
+    (throw (ex-info ":batch-size must be a positive integer" {:batch-size batch-size})))
   (let [node-id (or node-id (uuid/v7))
         ctx {:event-store event-store
              :cache cache
              :tenant-id events/control-plane-tenant-id
              ::app-context context
+             ::batch-size batch-size
              ::thread-pool-size (tp/tenant-poller-thread-pool-size config)}
         poller-atom (atom nil)
         interval (Duration/ofMillis heartbeat-interval-ms)
