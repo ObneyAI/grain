@@ -103,6 +103,8 @@
   [polling-processor]
   (core/stop-polling polling-processor))
 
+(def validate-concurrency-controller core/validate-concurrency-controller)
+
 (defn start-tenant-poller
   [config]
   (core/start-tenant-poller config))

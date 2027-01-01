@@ -92,6 +92,33 @@
               "id above the watermark is NOT yet checkpointed")))
       (finally (es/stop store)))))
 
+(deftest effect-replay-guard-reads-only-after-the-trigger
+  (let [store (es/start {:conn {:type :in-memory}})
+        tid (random-uuid)
+        effects (atom [])
+        queries (atom [])
+        read-events es/read
+        run! (fn [event]
+               (tp-core/process-event
+                {:event-store store :tenant-id tid :processor-name proc-name :event event
+                 :handler-fn (fn [_] {:result/checkpoint :after
+                                      :result/effect #(swap! effects conj (:event/id event))})}))]
+    (try
+      (let [[a b] (es/append store {:tenant-id tid
+                                    :events [(->event {:type :test/trigger})
+                                             (->event {:type :test/trigger})]})]
+        (with-redefs [es/read (fn [s args]
+                                (swap! queries conj (select-keys args [:after :reverse? :limit]))
+                                (read-events s args))]
+          ;; The checkpoint for a commits after b, but does not cover b.
+          (run! a)
+          (run! b)
+          (run! b))
+        (is (= (mapv :event/id [a b]) @effects))
+        (is (= (mapv (fn [e] {:after (:event/id e) :reverse? true :limit 1}) [a b b])
+               @queries)))
+      (finally (es/stop store)))))
+
 (deftest already-checkpointed?-false-on-empty-history
   (let [store (es/start {:conn {:type :in-memory} :event-pubsub nil :logger nil})
         tid (uuid/v4)]
@@ -121,3 +148,24 @@
           (is (nil? forward-result)
               "a fresh forward checkpoint still succeeds (nil = no anomaly)"))
         (finally (es/stop store))))))
+
+;; EventLog.CompareAndSwapAdmitsOne / Checkpointing.BatchCheckpointCompleteness
+(deftest checkpoint-guard-starts-after-first-source-even-for-partial-overlap
+  (let [store (es/start {:conn {:type :in-memory}})
+        tid (random-uuid)
+        source! #(first (es/append store {:tenant-id tid :events [(->event {:type :test/trigger})]}))
+        commit! #(#'tp-core/append-batch-with-checkpoint store tid proc-name nil % [])
+        append es/append
+        lower-bounds (atom [])]
+    (try
+      (with-redefs [es/append (fn [s args]
+                                (when-let [cas (:cas args)] (swap! lower-bounds conj (:after cas)))
+                                (append s args))]
+        (let [a (source!) b (source!)]
+          (is (nil? (commit! [a b])))
+          ;; The first checkpoint lies between b and c. A lower bound at c misses it.
+          (let [c (source!)]
+            (is (= ::anom/conflict (::anom/category (commit! [b c]))))
+            (is (nil? (commit! [c])))
+            (is (= (mapv :event/id [a b c]) @lower-bounds)))))
+      (finally (es/stop store)))))

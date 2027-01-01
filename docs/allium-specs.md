@@ -51,10 +51,11 @@ editor source locations across the exported Grain macro hooks.
 | [todo-processor](../components/todo-processor/todo-processor.allium) | Legacy event-driven processing over local pub/sub. |
 | [todo-processor-v2](../components/todo-processor-v2/todo-processor-v2.allium) | Per-tenant checkpoints, initialization, polling, lease fencing and effect delivery. |
 
-## Infrastructure (9)
+## Infrastructure (10)
 
 | Component | Coverage |
 | --- | --- |
+| [adaptive-concurrency-controller](../components/adaptive-concurrency-controller/adaptive-concurrency-controller.allium) | Shared background work limits, pressure response and fair progress. |
 | [anomalies](../components/anomalies/anomalies.allium) | Detection of in-band Cognitect anomaly values. |
 | [clj-dspy](../components/clj-dspy/clj-dspy.allium) | Legacy Clojure declarations for DSPy signatures. |
 | [core-async-thread-pool](../components/core-async-thread-pool/core-async-thread-pool.allium) | Bounded worker concurrency, job failures and shutdown. |

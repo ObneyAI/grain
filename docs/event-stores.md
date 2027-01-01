@@ -42,6 +42,14 @@ connection pool. Set these options in the event store’s `:conn` map.
  :write-shutdown-timeout-ms 5000}
 ```
 
+## Connection pool pressure
+
+On a started Postgres or SQLite store, `(es/pressure-source store)` returns
+the pool maximum as `:capacity` and a `:sample` function. Call it without
+arguments to measure unused capacity (`:free`) and waiting borrowers
+(`:waiting`) without borrowing a connection. SQLite includes queued writes
+in `:waiting`. Stores without a pressure source return `nil`.
+
 ## Write contention
 
 The in-memory, Postgres and SQLite stores retry appends and compaction after

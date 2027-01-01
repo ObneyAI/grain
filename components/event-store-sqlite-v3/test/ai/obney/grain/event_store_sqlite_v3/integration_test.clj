@@ -117,6 +117,28 @@
 (defn tx-events [events]
   (filterv #(= :grain/tx (:event/type %)) events))
 
+(deftest store-exposes-live-pool-pressure-without-owning-a-controller
+  (let [{:keys [capacity sample]} (es/pressure-source *event-store*)
+        size (.getMaximumPoolSize (pool))]
+    (is (not (contains? *event-store* :ai.obney.grain.adaptive-concurrency-controller.interface/controller)))
+    (is (= size capacity))
+    (is (= {:free size :waiting 0} (sample)))
+    (with-open [_ (.getConnection (pool))]
+      (is (= (dec size) (:free (sample)))))
+    (is (= size (:free (sample))))))
+
+(deftest pressure-includes-queued-writes
+  (let [{:keys [sample]} (es/pressure-source *event-store*)
+        writer (get-in *event-store* [:state ::sqlite-core/write-coordinator])
+        started (promise)
+        resume (promise)]
+    (try
+      (.execute writer ^Runnable (fn [] (deliver started true) (deref resume 5000 nil)))
+      (is (deref started 2000 false))
+      (.execute writer ^Runnable (fn [] nil))
+      (is (= 1 (:waiting (sample))))
+      (finally (deliver resume true)))))
+
 (deftest privileged-retention-compaction-is-durable
   (let [admin (retention/administration *event-store*)
         old (.minusDays (OffsetDateTime/now ZoneOffset/UTC) 3)

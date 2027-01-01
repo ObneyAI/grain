@@ -755,6 +755,18 @@
   (compact! [this request] (compact-events! this request)))
 
 (extend-type SqliteEventStore
+  p/PressureSource
+  (pressure-source [this]
+    (let [^com.zaxxer.hikari.HikariDataSource pool (get-in this [:state ::connection-pool])]
+      (when (instance? com.zaxxer.hikari.HikariDataSource pool)
+        (let [size (.getMaximumPoolSize pool)
+              bean (.getHikariPoolMXBean pool)
+              ^ThreadPoolExecutor writer (get-in this [:state ::write-coordinator])]
+          {:capacity size
+           :sample (fn [] {:free (- size (.getActiveConnections bean))
+                           :waiting (+ (.getThreadsAwaitingConnection bean)
+                                       (.size (.getQueue writer)))})}))))
+
   p/EventStoreHead
   (head [this tenant-id]
     (committed-last-event-id (get-in this [:state ::connection-pool]) tenant-id)))

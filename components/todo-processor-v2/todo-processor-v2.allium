@@ -24,8 +24,8 @@
 --     event types (topics), discoverable so a node can run them for owned tenants
 --   - per (processor, tenant) checkpoint tracking: a single monotonic, gap-free
 --     high-watermark naming the last event processed
---   - idempotency: an event at or below the watermark is never reprocessed; the
---     newest checkpoint alone is consulted (constant work, independent of history)
+--   - idempotency: an event at or below the watermark is never reprocessed.
+--     Each replay check consumes at most one checkpoint.
 --   - the four handler outcome shapes and their delivery guarantees:
 --       * pure (events only): batch-checkpointed, one checkpoint per batch
 --       * effect, checkpoint-after: at-least-once (effect runs, then checkpoint)
@@ -52,7 +52,7 @@
 --     lease-ownership check; control-plane.allium owns assignment)
 --   - delivery transport: pubsub vs. direct polling vs. coalesced poller are
 --     interchangeable mechanisms behind the same processing guarantees
---   - threads, thread pools, poll intervals, batch sizes as tuning knobs,
+--   - thread management, poll intervals, batch sizes as tuning knobs,
 --     in-flight dispatch bookkeeping
 --   - serialization, wire formats, storage backends and logging details
 --   - the defprocessor macro (a registration convenience over the registry)
@@ -198,6 +198,9 @@ contract EventLog {
         -- (or a node and its replay) attempt the same append concurrently, only
         -- the first commits; the rest are rejected with a conflict. This is the
         -- store-level guarantee the processor's fencing and dedup rest on.
+        -- A conflicting checkpoint must have been committed after the first
+        -- source event in the attempted batch. Exclude earlier history but
+        -- still reject overlap even when the batch ends after that checkpoint.
 
     @invariant ConflictDistinctFromFault
         -- A rejected append carries a distinct conflict outcome, never collapsed
@@ -290,11 +293,12 @@ contract Checkpointing {
         -- processed history.
 
     @invariant ConstantTimeWatermarkRead
-        -- Recovering the watermark and testing whether an event is already
-        -- processed consult only the single newest checkpoint, never the whole
-        -- checkpoint history. The work is constant regardless of how many
-        -- checkpoints exist (the O(1), not O(N), property the efficiency tests
-        -- pin down).
+        -- Recovery and effect replay checks consume at most one checkpoint
+        -- for the processor and tenant. Recovery reads the newest checkpoint
+        -- across all history. The replay guard requests the newest checkpoint
+        -- committed strictly after the triggering event. A covering checkpoint
+        -- must follow that event, but a later commit can still carry an earlier
+        -- watermark. Only a watermark at or above the event suppresses the effect.
 
     @invariant BatchCheckpointCompleteness
         -- A batch of consecutive pure-handler events is recorded by one checkpoint
@@ -596,9 +600,7 @@ rule ProcessEffectAtLeastOnce {
         -- compares the event against the watermark (the newest checkpoint), so an
         -- event already at or below the watermark re-enters the funnel but its
         -- effect is not run again (Delivery.AtLeastOnceEffect,
-        -- Checkpointing.CatchUpCompleteness). On the first run the watermark sits
-        -- just below this event, so the effect does fire once. The watermark read
-        -- is the same O(1) newest-checkpoint read the pure path uses
+        -- Checkpointing.CatchUpCompleteness). The trigger bounds the search
         -- (Checkpointing.ConstantTimeWatermarkRead).
 }
 
@@ -691,15 +693,12 @@ rule CatchUp {
         -- The catch-up test seeds events, runs catch-up twice on the same processor
         -- name, and asserts effects fire only on the first pass.
         --
-        -- The coalesced multi-tenant poller adds two efficiency behaviours that do
-        -- not change the guarantees: (1) it probes each tenant's high watermark in
-        -- one query and skips reading a (processor, tenant) pair that is already
-        -- caught up, falling back to a per-pair read if the probe fails (fail
-        -- closed, never starve); (2) it seeds a newly-owned tenant's watermark from
-        -- existing checkpoints exactly once before reading, so a tenant added to a
-        -- running poller's owned set does not reread and reprocess its checkpointed
-        -- history. A blocking handler on one tenant runs on its own and does not
-        -- delay other tenants' processing.
+        -- The poller probes all owned tenants in one query and skips pairs
+        -- that are caught up. It loads a newly owned tenant's checkpoints
+        -- before reading its events. Processors at the same position in a
+        -- tenant can share a page. A full page may need a filtered follow-up
+        -- read. If the probe or shared read fails, individual reads can
+        -- still make progress. A blocked handler holds its slot until it returns.
 }
 
 ------------------------------------------------------------
@@ -798,10 +797,38 @@ surface DomainProcessing {
         -- the store's compare-and-swap on checkpoints, at most one node advances a
         -- tenant's watermark at a time even during a brief ownership overlap.
 
+    @guarantee BoundedTenantPolling
+        -- Derive the worker bound from the supplied controller's capacity
+        -- or, without one, available processors plus two. Cap either at 32.
+        -- The bound covers checkpoint and event reads, handling and writes.
+        -- Tenant discovery runs separately. Each tenant and processor pair
+        -- has at most one outstanding batch.
+
+    @guarantee AdaptiveTenantPolling
+        -- Reject invalid controllers before startup. With an application
+        -- controller, obtain its permission and a local slot before dispatch.
+        -- Release both on completion, failure or rejected submission.
+        -- Recheck ownership and shutdown after waiting.
+
+    @guarantee SharedSubscriptionReads
+        -- After initialization, processors at the same position in one tenant
+        -- share a bounded read when the tenant advances. A complete window with
+        -- no matching events requires no individual reads or durable writes.
+        -- Each processor still receives its own next ordered batch. A partial
+        -- window or failed read never justifies skipping unseen events.
+        -- If a shared read fails, independent subscriptions can still progress.
+
     @guarantee TenantsProcessConcurrently
-        -- A slow or blocking handler on one tenant does not starve other tenants:
-        -- tenants are serviced independently, so high tenant counts with blocking
-        -- handlers still make progress across all of them.
+        -- As slots become available, every eligible pair gets a turn, even
+        -- under sustained writes. A blocked handler leaves other slots usable.
+        -- Spread a group of workers across eligible tenants before returning
+        -- to the next processor in that group. Work waiting for capacity
+        -- must still be owned when it starts.
+
+    @guarantee GracefulPollerStop
+        -- Stop prevents waiting pairs from starting reads or handlers and lets
+        -- active work finish checkpointing the processed prefix. Restart resumes
+        -- from durable checkpoints, including any unfinished batches.
 }
 
 ------------------------------------------------------------

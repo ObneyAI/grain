@@ -82,20 +82,25 @@
   ;; Exercise real next.jdbc transaction handling with instrumented connections.
   (let [lifecycle (atom [])
         sql (atom [])
+        tid (random-uuid)
         writes (atom 0)
         pool (instrumented-pool lifecycle)
         store {:state {::pg/connection-pool pool}}]
-    (with-redefs [jdbc/execute! (fn [_ statement & _] (swap! sql conj (first statement)) [])
+    (with-redefs [jdbc/execute! (fn [_ statement & _] (swap! sql conj statement) [])
                   jdbc/execute-one! (constantly nil)
                   pg/insert-events (fn [& _]
                                      (when (= 1 (swap! writes inc))
                                        (throw (SQLException. "timeout during write" "55P03")))
                                      :written)
                   retry/pause! (fn [_] (swap! lifecycle conj :pause))]
-      (pg/append store {:tenant-id (random-uuid) :events []}))
+      (pg/append store {:tenant-id tid :events []}))
     (is (= 2 @writes))
     (is (= [:open :rollback :close :pause :open :commit :close] @lifecycle))
-    (is (= 2 (count (filter #{"SET LOCAL lock_timeout = '5000ms'"} @sql))))))
+    ;; Each attempt sends setup, lock and head lookup together, then the watermark write.
+    (is (= 4 (count @sql)))
+    (doseq [[statement & params] (take-nth 2 @sql)]
+      (is (re-find #"(?s)lock_timeout.*pg_advisory_xact_lock.*;.*SELECT last_event_id" statement))
+      (is (= [(str tid) "5000ms" (pg/tenant-lock-key tid) tid] params)))))
 
 (deftest append-rechecks-cas-after-a-lock-timeout
   (let [lifecycle (atom [])

@@ -10,7 +10,8 @@
             [com.brunobonacci.mulog.core :as mulog-core]
             [cognitect.anomalies :as anom]
             [clj-uuid :as uuid])
-  (:import [java.time OffsetDateTime]))
+  (:import [java.time OffsetDateTime]
+           [java.util.concurrent CountDownLatch TimeUnit]))
 
 (def test-tenant-id (random-uuid))
 
@@ -1025,8 +1026,7 @@
                          {:event-store *event-store*
                           :tenant-ids (set tenants)
                           :poll-interval-ms 100
-                          :batch-size 100
-                          :thread-pool-size 4})]
+                          :batch-size 100})]
             (try
               ;; Wait for initial catch-up
               (Thread/sleep 2000)
@@ -1069,8 +1069,7 @@
                          {:event-store *event-store*
                           :tenant-ids (set tenants)
                           :poll-interval-ms 100
-                          :batch-size 100
-                          :thread-pool-size 8})]
+                          :batch-size 100})]
             (try
               (Thread/sleep 10000)
               (is (= (* n-tenants events-per) @processed)
@@ -1097,8 +1096,7 @@
                          {:event-store *event-store*
                           :tenant-ids #{tenant-id}
                           :poll-interval-ms 100
-                          :batch-size 100
-                          :thread-pool-size 2})]
+                          :batch-size 100})]
             (try
               (Thread/sleep 2000)
               (let [proc-uuid (core/processor-name->uuid :test/tw5-proc)
@@ -1177,43 +1175,42 @@
         (is (= 1 (count billing-results)) "Exactly one billing result")
         (is (= 1 (count checkpoints)) "Exactly one checkpoint")))))
 
-;; 15. Blocking handlers don't starve other tenants (cached thread pool)
+;; 15. Bounded concurrency and progress across tenants
 
 (deftest gl1-blocking-handlers-at-scale
-  (testing "GL1: 100 tenants with 2s blocking handlers all complete within 5s (proves no fixed pool queuing)"
-    (let [n-tenants 100
-          tenants (repeatedly n-tenants random-uuid)
-          processed (java.util.concurrent.ConcurrentHashMap.)]
-      ;; Append one event per tenant
+  (testing "GL1: one blocked tenant leaves the other workers available"
+    (let [tenants (set (repeatedly 100 random-uuid))
+          blocked (first tenants)
+          workers (min 32 (+ 2 (.availableProcessors (Runtime/getRuntime))))
+          started (CountDownLatch. workers)
+          others (CountDownLatch. (dec (count tenants)))
+          resume (promise)
+          processed (atom #{})
+          handler (fn [{:keys [tenant-id]}]
+                    (.countDown started)
+                    (.await started 5 TimeUnit/SECONDS)
+                    (when (= tenant-id blocked) (deref resume 10000 nil))
+                    (swap! processed conj tenant-id)
+                    (when (not= tenant-id blocked) (.countDown others))
+                    {})
+          prev @core/processor-registry*]
       (doseq [tid tenants]
         (es/append *event-store* {:tenant-id tid
                                   :events [(make-event :test/event-1 :body {:num 1})]}))
-      (let [prev @core/processor-registry*]
-        (try
-          (core/register-processor! :test/gl1-proc
-            {:topics [:test/event-1]
-             :handler-fn (fn [{:keys [tenant-id]}]
-                           (Thread/sleep 2000)
-                           (.put processed tenant-id true)
-                           {})})
-          (let [start-ms (System/currentTimeMillis)
-                poller (core/start-tenant-poller
-                         {:event-store *event-store*
-                          :tenant-ids (set tenants)
-                          :poll-interval-ms 100
-                          :batch-size 100})]
-            (try
-              ;; 5s is enough for concurrent execution (2s sleep + overhead)
-              ;; but not enough for serial/batched execution (ceil(100/32)*2s = 8s)
-              (Thread/sleep 5000)
-              (let [done (.size processed)
-                    elapsed (- (System/currentTimeMillis) start-ms)]
-                (is (= n-tenants done)
-                    (str "All " n-tenants " tenants should complete in 5s, got " done " in " elapsed "ms")))
-              (finally
-                (core/stop-tenant-poller poller))))
-          (finally
-            (reset! core/processor-registry* prev)))))))
+      (try
+        (reset! core/processor-registry*
+                {:test/gl1-proc {:topics [:test/event-1] :handler-fn handler}})
+        (let [poller (core/start-tenant-poller {:event-store *event-store* :tenant-ids tenants})]
+          (try
+            (is (.await started 5 TimeUnit/SECONDS))
+            (is (.await others 5 TimeUnit/SECONDS))
+            (is (= (disj tenants blocked) @processed))
+            (is (= workers (.getLargestPoolSize (:pool poller))))
+            (finally
+              (deliver resume true)
+              (core/stop-tenant-poller poller)))
+          (is (= tenants @processed)))
+        (finally (reset! core/processor-registry* prev))))))
 
 ;; 16. defprocessor macro
 

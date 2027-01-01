@@ -110,6 +110,16 @@
 (defn tx-events [events]
   (filterv #(= :grain/tx (:event/type %)) events))
 
+(deftest store-exposes-live-pool-pressure-without-owning-a-controller
+  (let [{:keys [capacity sample]} (es/pressure-source *event-store*)
+        size (.getMaximumPoolSize (pg-pool))]
+    (is (not (contains? *event-store* :ai.obney.grain.adaptive-concurrency-controller.interface/controller)))
+    (is (= size capacity))
+    (is (= {:free size :waiting 0} (sample)))
+    (with-open [_ (.getConnection (pg-pool))]
+      (is (= (dec size) (:free (sample)))))
+    (is (= size (:free (sample))))))
+
 (deftest privileged-retention-compaction-is-durable
   (let [admin (retention/administration *event-store*)
         old (.minusDays (OffsetDateTime/now ZoneOffset/UTC) 3)
@@ -903,6 +913,32 @@
       (is (uuid? (es/head *event-store* other)))
       (append-event! :test/beta #{})
       (is (pos? (compare (es/head *event-store* *tenant-id*) expected))))))
+
+
+(deftest waiting-append-reads-the-head-committed-by-the-lock-holder
+  (append-event! :test/alpha #{})
+  (let [new-head (uuid/v7)
+        waiting
+        (jdbc/with-transaction [writer (pg-pool)]
+          (jdbc/execute! writer ["SELECT pg_advisory_xact_lock(?)" (pg-core/tenant-lock-key *tenant-id*)])
+          (jdbc/execute! writer ["UPDATE grain.tenants SET last_event_id = ? WHERE id = ?"
+                                 new-head *tenant-id*])
+          (let [reader (future
+                         (jdbc/with-transaction [tx (pg-pool)]
+                           [(#'pg-core/lock-and-read-head tx *tenant-id* 5000)
+                            (jdbc/execute-one! tx
+                              ["SELECT current_setting('app.tenant_id') AS tenant,
+                                       current_setting('lock_timeout') AS timeout"]
+                              {:builder-fn rs/as-unqualified-lower-maps})]))]
+            ;; Commit only after the second connection is waiting on this lock.
+            (is (some (fn [_]
+                        (or (jdbc/execute-one! writer
+                              ["SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                                AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"])
+                            (Thread/sleep 10)))
+                      (range 200)))
+            reader))]
+    (is (= [new-head {:tenant (str *tenant-id*) :timeout "5s"}] @waiting))))
 
 
 (deftest committed-head-excludes-uncommitted-watermarks

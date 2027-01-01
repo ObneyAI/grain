@@ -14,7 +14,7 @@
 --
 -- Excludes (implementation, governed elsewhere):
 --   - event store internals and the read-model projection mechanism
---   - todo-processor polling, batching and thread pools (the at-most-once
+--   - todo-processor scheduling, batching and thread management (the at-most-once
 --     processing guarantees the control plane relies on are recorded as the
 --     ProcessingHandoff contract and owned by the todo-processor component)
 --   - HTTP / load-balancer / sticky-cookie routing transport
@@ -116,6 +116,7 @@ enum AssignmentStrategy { round_robin }
 ------------------------------------------------------------
 
 config {
+    batch_size: Integer = 100
     -- How often a node proves it is alive.
     heartbeat_interval: Duration = 5.seconds
     -- How long a node may be silent before it is presumed dead. Deliberately
@@ -349,6 +350,19 @@ surface NodeProcessing {
 
     contracts:
         demands ProcessingHandoff
+
+    @guarantee PollerConcurrency
+        -- The poller determines its worker count. The node forwards the
+        -- application's optional controller unchanged from first assignment
+        -- across lease changes. Reject an invalid controller before scheduling
+        -- or announcing the node.
+        -- The node never creates or stops a controller.
+
+    @guarantee PollerBatchSize
+        -- A positive batch_size bounds inputs per tenant and processor per
+        -- turn. Reject invalid sizes before scheduling or announcing the node.
+        -- Consecutive pure inputs share a checkpoint up to this bound.
+        -- Effect and conditional handlers retain their individual checkpoints.
 
     @guarantee ProcessesOnlyOwnedTenants
         -- A node processes events for exactly the tenants it currently holds

@@ -3,7 +3,8 @@
    Each instance connects to shared Postgres, runs the control plane,
    and processes events. The test processor records which node handled
    each event for observability."
-  (:require [ai.obney.grain.event-store-v3.interface :as es]
+  (:require [ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
+            [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-retention.interface :as retention]
             [ai.obney.grain.event-store-postgres-v3.interface]
             [ai.obney.grain.pubsub.interface :as pubsub]
@@ -221,6 +222,7 @@
         event-pubsub (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn (assoc (pg-config) :type :postgres)
                                :event-pubsub event-pubsub})
+        controller (acc/from-source (es/pressure-source event-store))
         event-tailer (event-tailer/start {:event-store event-store
                                            :event-pubsub event-pubsub
                                            :poll-interval-ms 100
@@ -229,6 +231,7 @@
 
         ;; Control plane — include address in node metadata for routing
         cp (control-plane/start {:event-store event-store
+                                 :concurrency-controller controller
                                  :cache cache
                                  :event-pubsub event-pubsub
                                  :node-metadata {:address (str node-hostname ":" http-port)}
@@ -244,6 +247,7 @@
         nrepl-server (nrepl/start-server :bind "0.0.0.0" :port nrepl-port)
 
         system {:event-store event-store
+                :concurrency-controller controller
                 :event-pubsub event-pubsub
                 :event-tailer event-tailer
                 :tail-probe (atom nil)

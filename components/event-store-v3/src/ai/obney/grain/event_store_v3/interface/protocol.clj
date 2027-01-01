@@ -3,6 +3,9 @@
 
 (defmulti start-event-store #(get-in % [:conn :type]))
 
+(defprotocol PressureSource
+  (pressure-source [store] "Return capacity and a non-blocking sampler for a started store."))
+
 (defprotocol EventStoreHead
   (head [this tenant-id]
     "Return the tenant's committed event ID, or nil for an empty tenant.

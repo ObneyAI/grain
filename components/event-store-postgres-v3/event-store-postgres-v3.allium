@@ -277,6 +277,11 @@ contract PostgresTelemetry {
         -- duration, outcome, count, conflict, and connection-failure metrics
         -- with backend = postgres.
 
+    @invariant PoolPressureSource
+        -- The started pool reports maximum and remaining capacity and
+        -- waiting borrowers without borrowing a connection. The application
+        -- owns the concurrency policy.
+
     @invariant PoolStateIsSampled
         -- Operations sample active, idle, and pending Hikari connections.
         -- Waiting borrowers with every existing connection active additionally

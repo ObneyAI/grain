@@ -1,6 +1,7 @@
 (ns ai.obney.grain.control-plane.core-test
   "Tests for the control plane start/stop lifecycle with periodic loops and reactor."
   (:require [clojure.test :refer :all]
+            [ai.obney.grain.adaptive-concurrency-controller.interface :as acc]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.control-plane.core :as cp]
             [ai.obney.grain.control-plane.events :as events]
@@ -12,6 +13,7 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.schema-util.interface :refer [defschemas]]
+            [chime.core :as chime]
             [clj-uuid :as uuid]
             [clojure.java.io :as io]))
 
@@ -307,7 +309,7 @@
 
 (defschemas pt-cas3-schemas
   {:test/billing-trigger [:map [:period :string]]
-   :test/billing-done [:map [:period :string]]})
+   ::billing-done [:map [:period :string]]})
 
 (deftest pt-cas3-periodic-trigger-deduplication
   (testing "PT-CAS3: Two instances both run periodic trigger, CAS deduplicates, processor runs once"
@@ -327,7 +329,7 @@
               {:topics [:test/billing-trigger]
                :handler-fn (fn [{:keys [event]}]
                              {:result/events
-                              [(es/->event {:type :test/billing-done
+                              [(es/->event {:type ::billing-done
                                             :body {:period (:period event)}})]})})
             ;; Create tenants
             (es/append store {:tenant-id tenant-1
@@ -386,7 +388,7 @@
                                                         (into [] existing))))}})))
                 ;; Wait until both tenants show 3 billing-done events each
                 (let [done-count (fn [tid]
-                                   (count (filter #(= :test/billing-done (:event/type %))
+                                   (count (filter #(= ::billing-done (:event/type %))
                                                   (into []
                                                         (remove #(= :grain/tx (:event/type %)))
                                                         (es/read store {:tenant-id tid})))))]
@@ -399,7 +401,7 @@
                               (remove #(= :grain/tx (:event/type %)))
                               (es/read store {:tenant-id tid}))
                         triggers (filter #(= :test/billing-trigger (:event/type %)) all)
-                        results (filter #(= :test/billing-done (:event/type %)) all)]
+                        results (filter #(= ::billing-done (:event/type %)) all)]
                     (is (= 3 (count triggers))
                         (str "Tenant should have 3 triggers, got " (count triggers)))
                     (is (= 3 (count results))
@@ -415,3 +417,65 @@
           (es/stop store)
           (delete-dir-recursively dir-a)
           (delete-dir-recursively dir-b))))))
+
+;; NodeProcessing.PollerConcurrency
+(deftest poller-config-validated-before-node-start
+  (with-redefs [chime/chime-at (fn [& _] (throw (AssertionError. "Scheduled before validation")))
+                cp/emit-heartbeat! (fn [& _] (throw (AssertionError. "Announced before validation")))]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #":concurrency-controller"
+          (cp/start {:concurrency-controller {}})))
+    (doseq [size [nil 0 -1 1.5 "4"]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #":batch-size"
+            (cp/start {:batch-size size}))))))
+
+(deftest automatic-poller-sizing-on-first-assignment
+  (doseq [[opts expected] [[{} (min 32 (+ 2 (.availableProcessors (Runtime/getRuntime))))]
+                           [{:concurrency-controller (acc/controller 1 (constantly :hold))} 1]]]
+    (let [store (es/start {:conn {:type :in-memory}})
+          instance (harness/make-instance store (uuid/v4))
+          tid (uuid/v4)]
+      (try
+        (es/append store {:tenant-id tid :events [(es/->event {:type :test/lifecycle-event :body {}})]})
+        (is (nil? (es/pressure-source store)))
+        (let [start tp/start-tenant-poller
+              received (promise)]
+          (with-redefs [tp/start-tenant-poller (fn [config]
+                                                (deliver received config)
+                                                (start config))]
+            (let [node (cp/start (merge instance {:heartbeat-interval-ms 100 :thread-pool-size 99} opts))]
+              (try
+                (is (harness/wait-for #(some? @(:poller-atom node))))
+                (let [config (deref received 1000 {})]
+                  (is (not (contains? config :thread-pool-size)))
+                  (is (identical? (:concurrency-controller opts) (:concurrency-controller config))))
+                (is (= expected (.getMaximumPoolSize (:pool @(:poller-atom node)))))
+                (finally (cp/stop node))))))
+        (finally (harness/stop-instance instance) (es/stop store))))))
+
+;; NodeProcessing.PollerBatchSize / Checkpointing.BatchCheckpointCompleteness
+(deftest node-batches-pure-inputs-without-changing-delivery
+  (doseq [[opts ends] [[{} [99 149]] [{:batch-size 150} [149]]]]
+    (let [store (es/start {:conn {:type :in-memory}})
+          instance (harness/make-instance store (uuid/v4))
+          tid (uuid/v4)
+          inputs (es/append store {:tenant-id tid
+                                   :events (vec (repeat 150 (es/->event {:type :test/lifecycle-event :body {}})))})
+          seen (atom [])
+          checkpoints #(into [] (map :triggered-by)
+                             (es/read store {:tenant-id tid :types #{:grain/todo-processor-checkpoint}}))
+          old @tp/processor-registry*]
+      (try
+        (reset! tp/processor-registry* {})
+        (tp/register-processor! :test/batch
+          (fn [{:keys [event]}] (swap! seen conj (:event/id event)) {})
+          {:topics #{:test/lifecycle-event}})
+        (let [node (cp/start (merge instance {:heartbeat-interval-ms 100} opts))]
+          (try
+            (is (harness/wait-for #(= (:event/id (peek inputs)) (peek (checkpoints)))))
+            (is (= (mapv :event/id inputs) @seen))
+            (is (= (mapv #(:event/id (nth inputs %)) ends) (checkpoints)))
+            (finally (cp/stop node))))
+        (finally
+          (reset! tp/processor-registry* old)
+          (harness/stop-instance instance)
+          (es/stop store))))))
