@@ -74,6 +74,12 @@
                       :triggered-by triggering-event-id}
                extra-body (merge extra-body))}))))
 
+(defn- checkpoint-query
+  [tenant-id processor-name]
+  {:tenant-id tenant-id
+   :types #{:grain/todo-processor-checkpoint}
+   :tags #{[:processor (processor-name->uuid processor-name)]}})
+
 (defn- read-newest
   [event-store query]
   (let [events (event-store/read event-store (assoc query :reverse? true :limit 1))]
@@ -104,9 +110,7 @@
                (= 7 (uuid/get-version start-after)))
     {::anom/category ::anom/incorrect
      ::anom/message "Expected a UUID tenant, keyword processor name and UUIDv7 start-after."}
-    (let [query {:tenant-id tenant-id
-                 :types #{:grain/todo-processor-checkpoint}
-                 :tags #{[:processor (processor-name->uuid processor-name)]}}
+    (let [query (checkpoint-query tenant-id processor-name)
           existing (read-newest event-store query)]
       (if (some? existing)
         (initialization-result existing processor-name start-after)
@@ -212,21 +216,11 @@
              :triggered-by triggering-event-id
              :error/message error-message}})))
 
-(declare get-last-processed-id)
-
 (defn- already-checkpointed?
-  "Returns true if this event has already been checkpointed by this processor+tenant.
-
-   O(1) w.r.t. checkpoint count: compares the event against the processor's
-   high-watermark (newest checkpoint's :triggered-by) rather than scanning the
-   whole checkpoint history. Sound because checkpoints advance monotonically and
-   gap-free, so any triggering-id at or below the watermark is already covered.
-   On the effect path `flush-batch` runs first, so on first processing the
-   watermark sits just below this event's id (not skipped) and at/above it on
-   replay (skipped) — preserving at-least-once replay-guard semantics."
   [event-store tenant-id processor-name triggering-id]
-  (when-let [last-id (get-last-processed-id event-store tenant-id processor-name)]
-    (not (uuid/< last-id triggering-id))))
+  ;; A covering checkpoint must have been committed after its source.
+  (let [query (assoc (checkpoint-query tenant-id processor-name) :after triggering-id)]
+    (checkpoint-at-or-after? triggering-id (read-newest event-store query))))
 
 (defn- process-effect-after
   "At-least-once: run effect first, then append events + checkpoint.
@@ -367,21 +361,8 @@
   result)
 
 (defn- get-last-processed-id
-  "Queries the event store for the most recent checkpoint for this processor+tenant.
-
-   O(1) w.r.t. checkpoint count: reads only the single newest checkpoint via an
-   indexed reverse seek (`:reverse? true :limit 1`). Relies on the monotonicity
-   invariant — checkpoints for a processor+tenant advance gap-free in ascending
-   event-id, so the highest-id checkpoint carries the highest :triggered-by."
   [event-store tenant-id processor-name]
-  (let [proc-uuid (processor-name->uuid processor-name)]
-    (->> (event-store/read event-store
-           {:tenant-id tenant-id
-            :types #{:grain/todo-processor-checkpoint}
-            :tags #{[:processor proc-uuid]}
-            :reverse? true
-            :limit 1})
-         (reduce (fn [_ event] (:triggered-by event)) nil))))
+  (:triggered-by (read-newest event-store (checkpoint-query tenant-id processor-name))))
 
 (defn- catch-up-tenant
   "Catches up a single tenant by processing all missed events since the last checkpoint."

@@ -92,6 +92,33 @@
               "id above the watermark is NOT yet checkpointed")))
       (finally (es/stop store)))))
 
+(deftest effect-replay-guard-reads-only-after-the-trigger
+  (let [store (es/start {:conn {:type :in-memory}})
+        tid (random-uuid)
+        effects (atom [])
+        queries (atom [])
+        read-events es/read
+        run! (fn [event]
+               (tp-core/process-event
+                {:event-store store :tenant-id tid :processor-name proc-name :event event
+                 :handler-fn (fn [_] {:result/checkpoint :after
+                                      :result/effect #(swap! effects conj (:event/id event))})}))]
+    (try
+      (let [[a b] (es/append store {:tenant-id tid
+                                    :events [(->event {:type :test/trigger})
+                                             (->event {:type :test/trigger})]})]
+        (with-redefs [es/read (fn [s args]
+                                (swap! queries conj (select-keys args [:after :reverse? :limit]))
+                                (read-events s args))]
+          ;; The checkpoint for a commits after b, but does not cover b.
+          (run! a)
+          (run! b)
+          (run! b))
+        (is (= (mapv :event/id [a b]) @effects))
+        (is (= (mapv (fn [e] {:after (:event/id e) :reverse? true :limit 1}) [a b b])
+               @queries)))
+      (finally (es/stop store)))))
+
 (deftest already-checkpointed?-false-on-empty-history
   (let [store (es/start {:conn {:type :in-memory} :event-pubsub nil :logger nil})
         tid (uuid/v4)]

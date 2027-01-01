@@ -24,8 +24,8 @@
 --     event types (topics), discoverable so a node can run them for owned tenants
 --   - per (processor, tenant) checkpoint tracking: a single monotonic, gap-free
 --     high-watermark naming the last event processed
---   - idempotency: an event at or below the watermark is never reprocessed; the
---     newest checkpoint alone is consulted (constant work, independent of history)
+--   - idempotency: an event at or below the watermark is never reprocessed.
+--     Each replay check consumes at most one checkpoint.
 --   - the four handler outcome shapes and their delivery guarantees:
 --       * pure (events only): batch-checkpointed, one checkpoint per batch
 --       * effect, checkpoint-after: at-least-once (effect runs, then checkpoint)
@@ -293,11 +293,12 @@ contract Checkpointing {
         -- processed history.
 
     @invariant ConstantTimeWatermarkRead
-        -- Recovering the watermark and testing whether an event is already
-        -- processed consult only the single newest checkpoint, never the whole
-        -- checkpoint history. The work is constant regardless of how many
-        -- checkpoints exist (the O(1), not O(N), property the efficiency tests
-        -- pin down).
+        -- Recovery and effect replay checks consume at most one checkpoint
+        -- for the processor and tenant. Recovery reads the newest checkpoint
+        -- across all history. The replay guard requests the newest checkpoint
+        -- committed strictly after the triggering event. A covering checkpoint
+        -- must follow that event, but a later commit can still carry an earlier
+        -- watermark. Only a watermark at or above the event suppresses the effect.
 
     @invariant BatchCheckpointCompleteness
         -- A batch of consecutive pure-handler events is recorded by one checkpoint
@@ -599,9 +600,7 @@ rule ProcessEffectAtLeastOnce {
         -- compares the event against the watermark (the newest checkpoint), so an
         -- event already at or below the watermark re-enters the funnel but its
         -- effect is not run again (Delivery.AtLeastOnceEffect,
-        -- Checkpointing.CatchUpCompleteness). On the first run the watermark sits
-        -- just below this event, so the effect does fire once. The watermark read
-        -- is the same O(1) newest-checkpoint read the pure path uses
+        -- Checkpointing.CatchUpCompleteness). The trigger bounds the search
         -- (Checkpointing.ConstantTimeWatermarkRead).
 }
 
